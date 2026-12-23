@@ -11,9 +11,9 @@ const simpleOn = () => czGet().simple === true;   // the full menu is the standa
 // Pages that only do something once a tool is connected stay out of the way until it is.
 const linked = k => typeof ME !== 'undefined' && ME && ME.config && !!ME.config[k];
 const textingOn = () => linked('twilio') || linked('sendblue') || linked('manychat');
-function tabMoreNow(sec) { const m = (simpleOn() && TAB_MORE[sec]) || []; return sec !== 'messages' ? m : m.filter(r => !(r === 'texts' && textingOn()) && !(r === 'instagram' && linked('manychat'))); }
+function tabMoreNow(sec) { const m = (simpleOn() && TAB_MORE[sec]) || []; return sec !== 'messages' ? m : m.filter(r => !(r === 'texts' && textingOn()) && !(r === 'instagram' && (linked('manychat') || linked('igdm'))) && !(r === 'texts' && linked('igdm'))); }
 // Pages for tools a solo studio may never use stay out of the menu until the tool is connected, a teammate is added, or the owner asks for the page.
-const QUIET = { ads: ['Ads', () => linked('metaAds') || linked('meta')], store: ['Store', () => { const st = (S.settings && S.settings.store) || {}; return !!st.on || (st.products || []).length > 0; }], instagram: ['Instagram', () => linked('manychat')], hub: ['Team hub', () => typeof ME !== 'undefined' && !!ME && (ME.team || []).length > 1], crew: ['Crew and pay', () => ((S.settings && S.settings.team) || []).length > 1] };
+const QUIET = { ads: ['Ads', () => linked('metaAds') || linked('meta')], store: ['Store', () => { const st = (S.settings && S.settings.store) || {}; return !!st.on || (st.products || []).length > 0; }], instagram: ['Instagram', () => linked('manychat') || linked('igdm')], hub: ['Team hub', () => typeof ME !== 'undefined' && !!ME && (ME.team || []).length > 1], crew: ['Crew and pay', () => ((S.settings && S.settings.team) || []).length > 1] };
 const quiet = r => !!QUIET[r] && simpleOn() && !QUIET[r][1]() && !(czGet().shown || {})[r] && !(typeof V !== 'undefined' && V.route === r);
 const quietList = () => Object.keys(QUIET).filter(quiet);
 const NAV_LOCK = ['dashboard', 'setup-home', 'customize', 'studio-settings', 'status', 's:setup', 's:home'];   // always shown, so nobody can lock themselves out
@@ -47,7 +47,7 @@ const roleBlocks = section => { const a = typeof ME !== 'undefined' && ME && ME.
 const tabHid = k => { const h = (czGet().tabs || {}).hidden || {}; return h[k] != null ? !!h[k] : S.settings.studio.kind === 'other' && (k === 'day' || k === 'deliverables'); };
 function tabsNow(all) { const c = czGet().tabs || {}, lab = c.labels || {}; return czOrder(P_TABS, c.order).filter(t => all || t[0] === 'overview' || (!tabHid(t[0]) && !(t[0] === 'texts' && simpleOn() && !textingOn() && V.tab !== 'texts'))).map(t => [t[0], lab[t[0]] || t[1]]); }
 function leadColsAll() { return LEAD_COLS.concat(czFields().map(f => [f.id, f.label])); }
-function leadColsNow() { const c = czGet().leadCols, all = leadColsAll(); if (!c || !c.length) { const std = ownersOn() ? LEAD_COLS : LEAD_COLS.filter(x => x[0] !== 'owner'); return (S.settings.studio || {}).kind === 'other' && !S.projects.some(p => p.eventDate || p.venue) ? std.filter(x => x[0] !== 'date' && x[0] !== 'venue') : std; } const out = c.map(k => all.find(b => b[0] === k)).filter(Boolean); return out.some(x => x[0] === 'name') ? out : [all[0]].concat(out); }
+function leadColsNow() { const c = czGet().leadCols, all = leadColsAll(); if (!c || !c.length) { const std = LEAD_COLS.filter(x => (x[0] !== 'owner' || ownersOn()) && (x[0] !== 'referrer' || S.projects.some(p => p.referrer))); return (S.settings.studio || {}).kind === 'other' && !S.projects.some(p => p.eventDate || p.venue) ? std.filter(x => x[0] !== 'date' && x[0] !== 'venue') : std; } const out = c.map(k => all.find(b => b[0] === k)).filter(Boolean); return out.some(x => x[0] === 'name') ? out : [all[0]].concat(out); }
 const cfVal = (p, k) => { const v = p[k] != null && p[k] !== '' ? p[k] : (contactOf(p) || {})[k]; return v == null ? '' : v; };
 function cardExtra(p, want) {
   const c = contactOf(p), bits = [], w = k => want.includes(k), day = d => (d ? fmtD(String(d).slice(0, 10)) : '');

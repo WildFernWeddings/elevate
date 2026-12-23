@@ -114,6 +114,7 @@ that way.
 | Forms list and the form builder | `public/js/formbuilder.js` |
 | Sending people to different pages after a form, by their answers | `fbGoBody` in `public/js/formbuilder.js` (the screen), `formGoesTo` and `formGoesNote` in `src/ctx-extra.js` (the rule), `onDone` in `public/js/form-page.js` (the wait) |
 | Import from another CRM (spreadsheets and migration files) | `public/js/import.js` |
+| Dates typed in words, who referred a lead, payments by type and "Record a payment" | `public/js/smart.js` (`smartDue`, `refList`/`repRefs`, `payWays`/`recordPayment`) |
 | The Customize page (menu, wording, brand, own fields, presets) | `public/js/customize.js` |
 | How a form is drawn everywhere (builder preview, client portal, public page) | `public/js/forms.js` |
 | The public form page and the script studios paste into their website | `public/js/form-page.js`, `public/js/embed.js` |
@@ -143,7 +144,13 @@ that way.
 | Workflow starts on a tag, a lost lead, days with no reply, a date coming up | `TRIGGERS`, `trigger`, `timeTriggers` in `public/js/engine.js`; the settings are in `wfcSide` in `public/js/views-c.js` |
 | Board cards (quick look, the dot, initials), undo on a move, Previous and Next on a lead | `leadCard`, `card.peek`, `V.walk` in `public/js/views-a.js` |
 | How Status knows the way updates arrive (one-click copy or folder) and the "Turn on automatic updates" button | `buildInfo` in `scripts/build.mjs` (runs when Cloudflare builds; keeps only the owner and repository names), `GIT` in `src/worker.js`, `updatesBlock` in `public/js/status.js`, the last step of `startSteps` in `public/js/views-a.js`. The job itself is `.github/workflows/update-elevate.yml`; `scripts/update-elevate.yml` is the same text, kept where Cloudflare's import can copy it |
+| Questions in 1 to 3 columns on a form | `cfCols`, `cfSpan`, `cfRowEnds` and the `.cf-q*`/`.cf-w*` styles in `public/js/forms.js` (drawing), `fbColsRow` and `fbWidthRow` in `public/js/formbuilder.js`. Saved as `style.qCols` on the form and `width` (`one`, `two`, `full`) on a question. Any new field setting must also be listed in `publicFormView` in `src/ctx-extra.js`, or the live form never gets it |
 | How answer choices look on a form (plain, a rounded box around each, or buttons; 1 to 3 across) | `cfOptLook` and the `.cf-o-*` styles in `public/js/forms.js` (drawing), `fbOptBody` and `fbOptOne` in `public/js/formbuilder.js` (the settings). Saved as `style.optStyle`, `optCols`, `optDot` on the form and `optStyle`, `optCols` on one question |
+| Designed proposals, contracts, pricing guides and brochures | `public/js/docdesign.js` (templates `DDT`, the Designs page, sharing) on top of the website builder; `src/docs.js` (packages and the agreement on the page), `docStylesFor`, `docPageFor`, `docPublic` in `src/ctx-extra.js`, `ddFrame` and `ddReady` in `public/js/portal.js`. The agreement a client signs is always the contract's own words (`bodyFinal`), never the design. Clients see `live`, not `site`, and never a sample photo |
+| Blog posts from a gallery | `src/blog.js` (what a website gets, `/blog/TOKEN.js`), `public/js/blog.js` (the screen). A post can open only the files picked for it, never a locked film or a photo's original |
+| Tips | `tipCfg`, `tipNow` in `public/js/engine.js` (when), `tipBlock`, `tipAdd` in `public/js/portal.js`, `tipable`, `tipPaid` in `src/ctx-extra.js`, the checkout and `settleSession` in `src/worker.js`. A tip is its own line at checkout and its own record. Automatic payments never include one: keep it that way |
+| Social calendar | `src/social.js` (the posts, the every-minute sending, the address apps fetch files from), `public/js/social.js` (the calendar and the post window). See "Social calendar" below |
+| Instagram messages through Composio | `dmPull`, `/api/dm/check`, `/api/connect/igdm` in `src/worker.js`, `dmSync` in `src/ctx-extra.js`, `dmCheck` and `igRow` in `public/js/extra.js` |
 | Tutorials (written steps and videos) | `TUTORIALS` in `public/js/portal.js`; the videos are `public/help/<id>.mp4`, sent by `/help-video/:id` in `src/worker.js` |
 | The "What changed" note after an update | `WHATS_NEW` in `public/js/portal.js`. Add a short entry for each release |
 | A studio's own uploaded fonts | `myFonts`, `myFontsOn` in `public/js/core.js` (the list, and loading them); `czFonts` in `public/js/customize.js` (the Brand tab); `fontUpload` in `public/js/hosted.js`; `FONT_TYPES` and "photos used in proposal pages" in `src/worker.js` (keeping and sending the file); `ownFonts` in `src/site.js` (the website) |
@@ -771,6 +778,24 @@ the sections, a note from the studio, helpful links, and colors, fonts and shape
 `settings.studio.portal` (`publicSettings` in `src/ctx-extra.js`). Every word is escaped when drawn, a photo must be https or the studio's
 own upload (`ppUrl`), and a link must be https. A section with nothing in it is left out. "Your next steps" cannot be hidden.
 
+## Social calendar
+
+- Posts are in the table `social_posts`. The every-minute job (`tick`) asks one small question and works only when a post is due. Each step is
+  written down before the next, so a stopped run carries on. **Never make a publish step repeat by itself after no answer came back**: that is
+  how a post goes out twice. The post is marked "did not post" and the owner is told to look first.
+- Only Instagram and Facebook post by themselves (`AUTO`), through the owner's own Composio sign-ins. Every other app is a reminder (`HAND`):
+  TikTok shows posts from an unapproved app only to the person who made them.
+- Photos are cut to shape in the browser and the copy is kept in one hidden gallery per studio (project `~social`), which no list shows.
+  `/api/public/social/TOKEN/N` opens only while its post is being sent, and only that post's files. Keep it that way.
+- A draft never goes out, whatever its date. Only the owner connects accounts.
+
+## Instagram messages (Composio)
+
+For a studio without ManyChat; the two are never on together. Composio has no event for a new message, so the inbox page asks: at once when it
+opens, every 12 seconds while it is open, slower when nobody is there, and never when it is closed. The owner chose this so the free Composio
+allowance lasts. Do not add a background check, and do not show an unread number for these messages outside the inbox: it would be out of date.
+Messages are kept in `S.texts` like ManyChat's, with Instagram's own id in `mid`, so nothing is added twice.
+
 ## Instagram messages (ManyChat)
 
 Only for a studio that connected its own ManyChat (Pro plan, because it needs the "External Request" step). The owner types the API key on
@@ -910,9 +935,12 @@ A form can act on answers in two places, and both use the same test (`formRuleHi
 
 ## Form builder (2.41)
 
-The builder (`public/js/formbuilder.js`) has no tabs. The left side is one list of sections (`fbSideHTML`, each a `fbSec`); which ones are
-open is kept in `FBX.open`. `fbGroup('design' | 'after' | 'share' | 'fields')` opens a set of them. To add a setting, add it to the
-section it belongs to; do not bring tabs back.
+Since 2.93 the builder (`public/js/formbuilder.js`) fills the screen (`#fbt`). Along the top: Create, Flow, Share, Results (`FBX.view`: build,
+map, share, stats). In Create, the left lists every question and what happens after the last one (`fbLeftHTML`), the middle is the form
+itself, and the right (`fbSideHTML`) holds four panels in `FBX.tab`: `fields` (the picked question), `design`, `after`, `adv`. A setting is
+a section (`fbSec`); which ones are open is kept in `FBX.open`, and `FBX.want` opens the panel that holds a section. What can be added is
+`FB_ADDS`. New forms ask one question at a time with no card around them (`flow: 'steps'`, `style.open`, drawn by `.cf-open` in `forms.js`);
+forms made before keep their look.
 
 - **Preview you type into.** In Edit mode the preview is the real renderer with `pick: true`. `fbDecorate` marks text as editable
   (`data-ed="path into FB"`), and adds a drag handle and a small bar to each field. Typing writes straight to `FB` (`fbPut`) and
@@ -994,3 +1022,29 @@ inside the CRM is dressed with `clientVars()` (`public/js/core.js`). One client'
 `/api/in/form/<studio>/<secret>` takes any webhook and `formLines` (`public/js/auto.js`) finds the questions and answers in it. It can only
 add a lead. The other way is `settings.leadFrom`: mail from those addresses in the connected inbox becomes a lead. Do not open this
 address to browsers on other sites (no cross-origin headers).
+
+## Imported dates and people
+
+- Never give old money or an old inquiry today's date. A payment with no known date has `undated` on its schedule part, a
+  project has `undated`. Anything that counts by month or year goes through `payDated` and `leadDated` in `engine.js`.
+- One project in the old CRM is one project here, however many people are on it. The extra addresses go in `contact.also`;
+  look people up with `contactByEmail`, which checks those too.
+- A project with `books` is past income that belongs to no client. Leave it out of leads, bookings and rates, and count its
+  payments as income.
+
+## Connecting a calendar
+
+One window, `cal.link` in `views-b.js`. Google goes through `gcal.open` (a sign-in, both ways). A pasted private address is for
+Apple, Outlook and others: Google Workspace hides its secret address until the account's admin allows it, so never send a Google
+user to look for one first. `/api/secrets` reads a pasted calendar once and refuses it when that fails.
+
+## Gallery designs for photos and films
+
+- `public/js/galdesign.js` has the builder's gallery parts and the first ten templates, `public/js/galtemplates.js` the rest. Each has a `kind`:
+  `photo`, `film` or `both`. A picture of each is in `public/gallery-designs/<id>.jpg`.
+- A page can have a `photos` section and a `gfilms` section. With both, films leave the photo grid. A section or piece with
+  `need: 'films'` (or `'photos'`) is left out when the gallery has none. `galleryParts` in `src/site.js` decides which picture is which.
+- A picture set to `film` plays the main film quietly over its still, on a computer only (`quietStart` in `gallery.js`).
+- Six stills of each film are made in the owner's browser after the upload (`galStill` in `extra.js`) and kept as `s1` to `s6`.
+  A locked film never gives out its stills.
+- `settings.galDesigns` holds the studio's own designs and `settings.galDefault` the go-to for new galleries.
