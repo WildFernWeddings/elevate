@@ -590,8 +590,14 @@ The owner's Claude works on the site through the `/mcp` connection: the `site_*`
 
 ### Website templates
 
-`TPL` in `src/site.js` holds the five designed sites: Atelier, Reel, Sunday, Summit and After party. Each has its own look
-(`data-t`), styled in `public/css/site5.css`, with its own type, color and layout for every section; a section's layout is its
+There are 25 fully built sites, in three groups the owner picks between (`kind`: photo, video or both). Five are in `TPL` in
+`src/site.js` (Atelier, Reel, Sunday, Summit, After party; styled in `public/css/site5.css`). Twenty are in
+`src/site-templates.js`, styled in `public/css/site6.css`: the first part of that file is layouts any of the twenty can use, the
+second is one block per look. To add one: a `T(...)` entry there, its fonts in `FONTS6` (`src/site.js`), its look block in
+`site6.css`, and its row in `SITE_LOOKS` (`public/js/extra.js`) and `SITE_LOOK_IDS` (`src/ctx-extra.js`). A template is taken
+apart into canvas pieces when it is picked (`cvUnlock`), so a look may only use what that can copy: boxes, borders, plain
+gradients, one corner size, shadows, turned prints. No blend modes, outlines, text shadows or filters. Each look has its own style
+(`data-t`), with its own type, color and layout for every section; a section's layout is its
 `v`, which becomes a `v-<name>` class on the section. In `B(id, kind, v, samples, wording)` the fourth part is sample content
 (photos from `public/site-demo/`, film clips, couples' names, reviews, numbers, press names) and the fifth is wording that is
 copied into the owner's draft when they take the template (headlines, section headings, steps). Sample content is filled in
@@ -788,6 +794,29 @@ own upload (`ppUrl`), and a link must be https. A section with nothing in it is 
 - Photos are cut to shape in the browser and the copy is kept in one hidden gallery per studio (project `~social`), which no list shows.
   `/api/public/social/TOKEN/N` opens only while its post is being sent, and only that post's files. Keep it that way.
 - A draft never goes out, whatever its date. Only the owner connects accounts.
+- A picture someone uploads (often a finished design) is never cropped by itself: `socWhole` turns on "Fit with edges" when the post's own
+  shape would cut it.
+
+## The post maker (carousels and reels)
+
+- `public/js/pmdraw.js` looks at pictures, chooses, lays out and draws. It has no screens. `public/js/postmaker.js` is the screens, the player and
+  the export. A design is plain data (`kind`, `tpl`, `look`, `slides`) kept in its post's body as `make` (60 KB at most). The calendar list only
+  says `made`; the design itself comes from `/api/social/:id/make` when someone opens it.
+- To add a carousel template, add an entry to `PM_CAR` (and to `PM_FIRST` in postmaker.js); a reel, to `PM_REEL` and `pmMoment`. Design our own:
+  never copy another product's or a designer's layout. Try it on dark photos, all upright, all wide, and a gallery of 10.
+- Everything runs in the browser, with rules. The studio's own AI is asked only when the owner ticked the box (`settings.social.aiPhotos`) and saved
+  a key. It gets numbered sheets of small copies: no names, dates or emails. Keep it that way.
+- A photo over two slides (`pan`) is used only when nothing important is in its middle (`pmPanOk`).
+- Reels are encoded with the browser's own video encoder (H.264 and AAC, what Instagram takes) and packed by `public/vendor/mp4-muxer.js` (MIT).
+  With only the space that comes with Elevate, the video is made small enough to fit (`GAL.small`).
+- Fixed paths under `/api/social/` (`pick`, `box`, `accounts`) must be added before `/api/social/:id`.
+
+## The owner's own calendar, by name
+
+The studio's lists hold only start and end times (`availability.external`, `gcalBusy`), because those lists reach the booking page, client
+pages and team logins. What the events are called is kept apart, in `meta` under `calnames:<studio>:<ics|gcal>`, and only the owner can read it
+(`/api/calendar/mine`). Never put a name, place or link from someone's calendar into the lists. A host's calendar (another person) keeps
+times only. Disconnecting a calendar deletes its names.
 
 ## Instagram messages (Composio)
 
