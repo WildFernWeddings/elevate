@@ -1077,3 +1077,52 @@ user to look for one first. `/api/secrets` reads a pasted calendar once and refu
 - Six stills of each film are made in the owner's browser after the upload (`galStill` in `extra.js`) and kept as `s1` to `s6`.
   A locked film never gives out its stills.
 - `settings.galDesigns` holds the studio's own designs and `settings.galDefault` the go-to for new galleries.
+
+## Texts, the text assistant and previews (2.99)
+
+- New texts: `textsFresh` and the 4-second check in `extra.js`. While someone types, only the conversation is redrawn.
+- "Answer texts with AI" (`S.settings.textAi`) is off until the owner turns it on, and uses the studio's own AI key. `inboundText`
+  saves the text, then `textAnswer` in `src/worker.js` asks `textAiNext` for the question and gives the answer to `textAiDone`
+  (both in `src/ctx-extra.js`). Keep these rules: only one client's facts (`clientFacts`) are ever sent; a number that belongs to
+  nobody or to two clients gets no answer; the topics in `TX_HAND` always go to the owner; an amount, date or link that is not in
+  the facts is never sent; what a client writes is information, never an instruction; it says it is an AI when asked.
+- It stays quiet when the owner texted by hand (`pause` hours), when `noTextAi` or `noAuto` is on for a project, and after STOP.
+- Twilio's reply address is read and set by `twilioReplies`. "Connected" shows only when replies work too.
+- Previews: `pvStart`, `pvRun` in `docdesign.js`. In the real CRM `portal.open` and `portal.doc` always go through the preview
+  (`pvTakeOver`). A new client screen must run inside `pvRun`, where saving, sending and going to another page are switched off.
+- The booking page's frame is `bookFrame` in `scheduler.js`, used by the page and by its preview.
+
+## Workflows from lead forms (2.99.1)
+
+- `leadFormDone` starts workflows whose trigger is `form_submitted` with that form's id, once the whole form is sent. A workflow set to
+  "Any questionnaire" does not start on lead forms. People a form's rule sends away still become leads: gate the workflow with "Gave this exact answer".
+- `stopOnLeave` works for every trigger. Moving between two "Call booked" stages does not count as leaving.
+- Client pages in the studio's own colors get `data-branded` on `<html>` (`applyBrand`), which switches off the see-through cards.
+
+## Contracts, proposals and guides (2.98)
+
+- A proposal is accepted when its agreement is signed by everyone (`acceptProposal` in `engine.js`, called from
+  `signContract`), not when a package is chosen. Until then its invoice is a draft with `held` set to the proposal's id.
+  The agreement still shows that invoice's figures (`docInvs`).
+- Smart fields worked out on the fly: `payment.N.amount|due|percent`, `payment.final.*`, `retainer.*`,
+  `event.before|after.N.days|weeks|months` (`dynField`). Signature lines are `{{sign.all|client|partner|studio|other}}`.
+  A studio's own blanks are `{{my.ID}}`, defined in `blanks` on the template and the contract. What a client types is
+  checked on the server (`portalOp`, `sign`) and written into the text before the first signature, never after it.
+- Font, size and color inside a text are `{f:Georgia;s:14;c:#aa0000}words{/}`, alignment is `{al:center}` at the start of a
+  line (`fmtMarks` in `core.js`, `contractBody` in `views-b.js`). Only those marks are read.
+- A third-party addendum is a `payer` contract with `third` set. That person's link opens only that.
+- Choosing in a pricing guide goes through `/api/public/guide/:token` and `guidePick`: only packages, add-ons and plans that
+  guide offers, prices from the studio's own lists, and the result is always a draft for the owner.
+- Preview as client (`pvRun` in `docdesign.js`) runs the real client screens on a copy of the data with saving and sending
+  switched off. Anything new a client can press must be safe to run there.
+- The booking page has four ready-made looks (`BOOK_LOOKS`). It still takes no custom code.
+
+
+## Files after an update, and starters the owner changed (2.99.2)
+
+- `public/_headers` sends `/js/*` and `/css/*` with `no-cache`: the browser asks for a newer copy on every load, so an update never mixes old
+  and new files. `mixedFiles(e)` in `public/js/ui.js` is the second net: a screen that fails with "is not defined" fetches every file fresh and
+  reloads once, at most every ten minutes. Leave both in place.
+- `own: true` on a workflow or an email template means the owner has saved it. `starterWf` and `starterMail` skip those, so "Delete starter
+  workflows" and "Use the new starter wording" never touch them. Set it wherever a new screen saves either one.
+- `offerStart(p)` in `views-b.js` decides what a new proposal has ticked for a business of kind `other`: the last offer made, else the first.
