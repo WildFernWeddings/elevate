@@ -1298,3 +1298,58 @@ connected website domain (`home` in `src/gallery.js`).
 
 **A form with a calendar** shows the calendar in place of the form, or in a window over it where the space is too small (`over` in `public/js/embed.js`).
 With `booking.show` the answers are saved before the calendar opens and the visitor is not told anything was sent.
+## Fewer tabs, refunds, drafts, time zones (3.8.0)
+
+**Tabs.** `SUB_GROUPS` in `public/js/ui.js` puts several pages behind one tab (`subTabs`) with a row of views under it (`subViews`). The pages keep their
+routes, their entries in `NAV` and their names and hiding in Customize. The owner agreed to fewer tabs on the condition that every feature stays easy to
+reach: never drop a page from a group without giving it another place. `P_GROUPS` in `views-a.js` does the same on a client's page (`projTabs`); `V.tab` still
+holds the old keys, so `data-tab="deliverables"` and the like work everywhere. The store is in the `delivery` section but needs the `money` page (`roleStops`, `navNow`).
+
+**Menus.** `moreMenu(id, rows, label)` is the small drop-down. Pages have at most one.
+
+**The Back button** (`backGuard` in ui.js): opening a window pushes one marked history step, so Back closes it. Do not call `history.pushState` elsewhere.
+
+**Drafts** (`public/js/drafts.js`): unsaved forms, workflows and emails to a client, kept in this browser per login. Nothing goes live from a draft.
+
+**Refunds.** `part.refunds` on a payment; `refundPart`, `refunds`, `refundLeft`. `invTotals` returns `refunded`, `paid` is what was kept, and `balance` does not go up again.
+`payments()` and `moneyLines()` carry a refund as a negative line on its own day. Real money moves only through `POST /api/refund`: owner only, Stripe only, the
+amount checked by `refundAsk` against the studio's records, with an idempotency key.
+
+**Late payments.** `settings.reminders.late` is a list of days and `call` adds a task (`lateStep`, `lateCall`). An account without `late` keeps one email. `from` is the
+day the schedule was chosen, so choosing one never sends a burst for old invoices.
+
+**Time zones.** `whenSay(local, tz, place)` in core.js: a call shows the client's time first, a session in person shows the time at the place. `appt.tz` is where the
+client was. Never build "day at time" for a client by hand; use `apptSay` or `whenSay`. `/book/<slug>/calendar/<token>` is the calendar file.
+
+**Proposals.** `pr.until` is the last day (`propEnded`), checked on the server for choosing, accepting and signing. `ppMid`: chosen but not signed, so they come back to the signature.
+
+**Contracts** use `{{client.fullNames}}`. `ensureFullNames` changes only a starter contract nobody edited; for the owner's own, Templates offers it (`fullNamesLeft`).
+
+**Forms.** Mistakes show under their own question (`check`, `mark`). `cfAsk` asks once about a likely slip (email ending, a past event date) and never blocks.
+New lead forms start with `early` on.
+
+**Switching a workflow off** asks about the people already in it (`wfOffAsk`). **Tips** show on Home only.
+## Lead matching, Meta, recordings, email from the lead page (3.9.0)
+
+**One person, one lead.** `openLead(email)` finds the open lead for an application, `leadForBooking(email, plain)` the lead or client for a booking (`plain`: a call type that
+is not a sales call, which never moves a stage). The email is the only match; a different email is never guessed. A repeat application joins the open lead, sets `againAt`
+(which counts as its date on the pipeline) and tells the owner "Applied again". A planner with another date and another name stays separate.
+`wakeLead`: an imported lead (`imp` + `noAuto`) that applies or books gets automation back, unless the owner switched it off by hand (`autoOff`). `autoFrom` stops anything from before that moment.
+
+**What Meta gets.** `p.web` (address, browser, `_fbp`, `_fbc`, click and its time, page) is kept only while Meta is connected and never for a browser that sends Global Privacy
+Control (`webOf`, `webKeep`). It goes to Meta only (`metaSend`); do not show it, export it or put it in emails. The website around a form hands it over with a `crmWeb` message
+(`tellWeb` in embed.js). The form runs in a sandbox with no origin, so that message must use `'*'`; naming the origin drops it without an error.
+`s.once` on a meta step sends that event once for each person (`contact.metaSent`); a failed send clears it.
+
+**Recordings** (`addRecording`, `callMatch`): names in `settings.recNever` are left alone; then the exact meeting; then the person's email; then host + their name in the title + a
+close start (`recNamed`). Never by time alone, except Elevate's own recorder (`loose`). A recording on a call is never replaced.
+Secret `zoom_use`: '' puts recordings on leads, 'wf' only listens so workflows can start. Secret `calendly_all`: the hook covers the whole Calendly team.
+
+**Workflows without a lead** (`WF_STUDIO`): `recording_ready` and `group_call`. Only the steps in `STUDIO_STEPS` are allowed. Their runs have `studio: true` and no `projectId`, so
+code that reads `r.projectId` must cope with none.
+
+**Writing to a client.** `mailCompose(p, { to })` is the one window for a new email or a reply; `PT.emails` lists newest first, ten at a time.
+In the workflow builder a change in a typed box redraws after the press ends (`wfcDraw`), or the next box would lose what is typed.
+**Someone else who signs.** `notTheirs(m, p)`: email to or from another payer or signer, or holding their link, never goes into `portalSlice`. Whoever opens that link can sign as
+them, so any new list sent to the clients' page needs the same check. `otherWaits(c)`: while the clients can still type in the document, the other person cannot sign; `signContract`
+emails them (`mailOther`) once the clients' part is fixed. `otherWhat` starts blanks such as "Payor's full name" with that person's own details, never the clients'.
