@@ -19,7 +19,7 @@ try {
   try { await fetch(B + '/healthz'); console.error(`Something is already running on port ${PORT}. Close it and run the check again.`); stop(1); } catch (e) { /* good: the port is free */ }
   for (let i = 0; i < 90; i++) { try { if ((await fetch(B + '/healthz')).ok) break; } catch (e) { /* still starting */ } await new Promise(r => setTimeout(r, 1000)); if (i === 89) ok(false, 'the CRM starts'); }
   const hz = (await req('GET', '/healthz')).json; ok(hz.ok === true && /^\d+\.\d+\.\d+$/.test(hz.version || ''), `the CRM starts (version ${hz.version})`);
-  for (const p of ['/login', '/js/core.js', '/css/app.css']) ok((await req('GET', p)).status === 200, `page loads: ${p}`);
+  for (const p of ['/login', '/js/core.js', '/js/sitematch.js', '/css/app.css']) ok((await req('GET', p)).status === 200, `page loads: ${p}`);
   ok((await req('GET', '/api/signup-open')).json.first === true, 'a new install offers "Create your studio"');
   const su = await req('POST', '/api/signup', { studio: 'Check Studio', name: 'Check Owner', email: 'owner@check.test', password: 'a-long-check-password', tz: 'America/Chicago' });
   ok(su.status === 200, 'creating the studio works'); cookie = (su.headers.get('set-cookie') || '').split(';')[0];
@@ -60,6 +60,13 @@ try {
   ok((await req('POST', `/api/backup/${bk.backups[0].day}/restore`, {})).status === 200 && (await req('GET', '/api/state')).json.docs.projects.v.length === 2, 'a backup can be restored');
   ok((await fetch(B + '/api/state')).headers.get('cache-control') === 'no-store', 'answers that hold data are never cached');
   ok((await req('POST', `/api/public/portal/${p.portalToken}/tip`, { amount: 50 })).status === 400, 'a tip is refused until the owner connects Stripe and switches tips on');
+  ok((await req('GET', '/api/signup-open')).json.inn === true && (await (await fetch(B + '/api/signup-open')).json()).inn === false, 'the login page knows who is already logged in');
+  { // a password on a client's page holds on every address of that page, and the page never says what it is
+    const s0 = (await req('GET', '/api/state')).json, b0 = s0.docs.projects.v.find(x => x.id === p.id), V0 = Object.fromEntries(Object.entries(s0.docs).map(([k, d]) => [k, d.ver])), P0 = B + '/api/public/portal/' + p.portalToken, jf = (u, m, b, h) => fetch(u, { method: m || 'GET', headers: { 'Content-Type': 'application/json', ...h }, body: b ? JSON.stringify(b) : undefined });
+    await req('POST', '/api/sync', { vers: V0, docs: {}, patch: { projects: { put: [{ b: b0, v: { ...b0, portalPw: 'maple-1234' } }], del: [] } } });
+    const shut = await jf(P0), text = await shut.text(), all = (await Promise.all([jf(P0 + '/files'), jf(P0 + '/page/portal/home'), jf(P0 + '/ops', 'POST', { ops: [{ op: 'message', body: 'x' }] })])).map(r => r.status), bad = await jf(P0 + '/unlock', 'POST', { password: 'nope' }), good = await jf(P0 + '/unlock', 'POST', { password: ' Maple-1234 ' }), ck = (good.headers.get('set-cookie') || '').split(';')[0], open = await jf(P0, 'GET', null, { cookie: ck }), ot = await open.text();
+    ok(shut.status === 401 && !/maple/i.test(text) && !text.includes('checkstudio.net') && all.every(x => x === 401) && bad.status === 401 && good.status === 200 && open.status === 200 && !/maple-1234/i.test(ot), 'a password on a client page holds everywhere and is never sent out');
+    const s1 = (await req('GET', '/api/state')).json, b1 = s1.docs.projects.v.find(x => x.id === p.id), v1 = { ...b1 }; delete v1.portalPw; await req('POST', '/api/sync', { vers: Object.fromEntries(Object.entries(s1.docs).map(([k, d]) => [k, d.ver])), docs: {}, patch: { projects: { put: [{ b: b1, v: v1 }], del: [] } } }); ok((await jf(P0)).status === 200, 'taking the password off opens the page again'); }
   ok((await req('GET', '/api/public/vendor/' + p.portalToken)).status === 404, 'the day-of page stays closed until the owner switches it on');
   ok(book.json.state.settings.availability.hoursSet === false && st.docs.packages.v.every(k => k.example === true), 'a new studio gives out no booking times and marks its packages as examples until the owner sets them');
   ok((await req('GET', '/js/sun.js')).status === 200 && (await fetch(B + '/data/zips.bin')).status === 200, 'the sunset maths and the ZIP table are in place');
@@ -115,6 +122,8 @@ try {
     ok(z.paid(36240) === 'paid', 'money that arrives after the end is still recorded'); const old = world((d, p) => { held(d, p); delete d.proposals[0].endsAt; delete d.proposals[0].untilT; }); now += 9 * day; ok(old.pay('i1').amount === 362.4, 'a signed proposal from before end times keeps working'); }
   { const js = await fetch(B + '/js/portal.js').then(r => r.text()), ids = [...js.slice(js.indexOf('const TUTORIALS = ['), js.indexOf('const TUT_PAGE')).matchAll(/^  \['([a-z]+)', '/gm)].map(m => m[1]), gone = [];
     for (const id of ids.slice(0, 17)) if ((await fetch(B + '/help-video/' + id + '.mp4', { headers: { Range: 'bytes=0-9' } })).status !== 206) gone.push(id); ok(ids.includes('domain') && !gone.includes('domain'), 'the domain tutorial has its video'); }
+  { const { brandFrom } = await import('../src/brand.js'), f = css => { const b = brandFrom('<link href="https://fonts.googleapis.com/css?family=Caveat|Karla"><style>' + css + '</style>', '', 'https://x.test'); return b.headFont + '/' + b.bodyFont; };
+    ok(f(".d .st-d-title{font-size:45px;font-family:'Coconat';}.d .st-d-paragraph{font-family:'Work Sans';}") === 'Coconat/Work Sans' && f(':root{--heading-font-font-family:Lora;--body-font-font-family:Poppins}') === 'Lora/Poppins' && f('body{font-family:Inter,serif}h1{font-family:"Lora"}') === 'Lora/Inter', 'a website is read for the fonts it really uses, not the first one it loads'); }
   { const w = await fetch(B + '/embed.js').then(r => r.text()); ok(/tellWeb\(f, true\)/.test(w) && /any \? '\*' : base/.test(w), "a form on another website can be told about the ad click"); }
   { const a = (await req('GET', '/api/vers')).json, st2 = (await req('GET', '/api/state')).json, b = (await req('GET', '/api/vers')).json;
     ok(a && a.vers && a.vers.projects === st2.docs.projects.ver && a.vers.settings === st2.docs.settings.ver && JSON.stringify(a.vers) === JSON.stringify(b.vers), 'opening the app only reads: nothing on the server changes'); }
