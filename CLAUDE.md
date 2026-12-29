@@ -126,7 +126,7 @@ that way.
 | A film to review, with comments pinned to the second | `reviewHtml` in `public/js/gallery.js`, the `/note` route in `src/gallery.js` (`gallery_notes.t`) |
 | Home: "Ready for your OK", the short menu, the morning briefing | `okCard` in `public/js/views-a.js`, `okItems` and `briefing` in `public/js/engine.js`, `NAV_CORE` and `simpleOn` in `public/js/customize.js`, `render` in `public/js/ui.js` |
 | The client portal's cover, sections and look (Customize, Client portal) | `CZ.portal` in `public/js/customize.js` (the editor), `portalHome`, `portalCover` and `portalVars` in `public/js/portal.js` (drawing) |
-| Instagram messages through ManyChat | `igRow` and `VIEWS.texts` in `public/js/extra.js`, `sendDm` in `public/js/engine.js`, `inboundDm` in `src/ctx-extra.js`, `deliverDms` and `/api/in/manychat` in `src/worker.js` |
+| Instagram messages through ManyChat | `igRow` in `public/js/extra.js`, the screens in `public/js/chat.js`, `sendDm` in `public/js/engine.js`, `inboundDm` in `src/ctx-extra.js`, `deliverDms` and `/api/in/manychat` in `src/worker.js` |
 | Hosted-only settings (payments, email, team, brands) | `public/js/hosted.js` |
 | Texts, Email list and campaigns, Team hub, the day-of page card, bringing in a contract | `public/js/extra.js` (screens); `src/ctx-extra.js` and `src/worker.js` (rules and sending) |
 | The pages for a new team member, the list sign-up and a vendor | `public/join.html`, `public/subscribe.html`, `public/vendor.html` and their scripts in `public/js/` |
@@ -848,7 +848,7 @@ of the address ManyChat posts to: `/api/in/manychat/<studio>/<secret>`. The owne
 - A reply is saved as "sending" and `deliverDms` hands it to ManyChat (`/fb/sending/sendContent` with `content.type: "instagram"`), claimed
   in the `sent` table first so it never sends twice. Only the reply text and the contact number are sent. Nothing else about a client goes to ManyChat.
 - Instagram only allows a reply within 24 hours of the person's last message. ManyChat's refusal is shown on the message.
-- A message from someone who is not a client yet shows under Texts and Instagram with "Add as a lead" and "Link to a client".
+- A message from someone who is not a client yet shows under Instagram with "Add as a lead" and "Link to a client".
 
 ## Film galleries
 
@@ -1397,3 +1397,67 @@ someone may have the payment page open.
 - Trying a look draws the copy (`mwShow`) and leaves the design alone. Any other redraw, or choosing a piece, ends the try (`mwEnd`). Save asks first.
 - The last look used is `settings.lookMatch`. An Elevate website is read from its drawn page in a hidden frame (`mwReadOwn`), so it is exact. Any other
   website is a guess. A font that is not a Google font or an uploaded one is named to the owner and never set.
+
+## Client emails are switches, and recording a payment (3.14.0)
+
+- Peyton's rule: no client is emailed unless the studio sends it by hand, a workflow they switched on sends it, or its switch in `AUTO_MAILS` (engine.js) is on.
+  A new automatic client email needs a row there, off to start, and a `mailOn(key)` check where it is sent. Emails to the studio itself are not part of this.
+- `settings.mails` holds the switches; payment reminders use `settings.reminders.on`. `mailStart` fills it once for an account from before this. Do not add `mails`
+  to the starter settings in seed.js: missing settings are filled from there, so an old account would never go through `mailStart`.
+- `payPart` options: `hand` (written down by the studio), `receipt`, `flows` (false starts no workflow and tells no other app), `total` and `labels` (one amount over
+  several payments). `payAcross` splits an amount. `inv.quiet`: paid in part before it was ever sent, so no reminders until `sendInvoice`. `part.hush`: marked unpaid
+  on an old date. `part.flowed`: this payment already started the workflows.
+- `run.pay` gives a workflow `{{payment.amount}}` and `{{payment.label}}`.
+- Any button inside the invoice window that leaves it must call `reopenInvoice()` first, or what was typed is lost.
+- Search: `findAll` in features.js. Settings are read off the drawn pages in `FIND_PAGES`, so a new setting there is found by itself. A new page of settings is added
+  to that list. A new tutorial goes in `TUTORIALS`, a group in `TUT_GROUPS` and its everyday words in `TUT_WORDS`.
+- Tutorial voices: Kokoro, half `af_bella` and half `af_heart`, speed about 1.1.
+
+## Names in portal links, the usual way to message, Instagram columns (3.15.0)
+
+- Always build a client's link with `portalUrl(p)`. `portalToken` stays the key and always works; `p.slugs` are readable endings on top of it.
+  `slugRequest` in worker.js turns one into the key before the router runs, so no route has to know about them. The rule that an ending with only names
+  needs a password is checked there (SQL) as well as in the window. Do not loosen it: the page holds contracts, addresses and payments.
+- `msgWay(p)` is email, text or ig, after falling back to email for someone who cannot be reached that way. `wayTab(p)` is the tab to open.
+- Instagram columns: read `igCols()`, never `IG_STAGES`, for anything shown. The ids new, talk, follow, qual, moved and no have meaning and cannot be deleted.
+
+## Clients in the menu, "Edit this page", stages that go away, hidden sections (3.15.0)
+
+- Peyton's rule for all of it: as simple as it can be with every feature kept. No new button where an existing one can do the job.
+- Pipeline (board, calls) is the client acquisition process. Clients is everything about the people: leads ("Everyone"), projects ("Booked"), progress,
+  contacts, documents, portals. `clients` is a NAV section but not a role page: it follows `pipeline` (`roleBlocks`). A project belongs to Clients once `bookedAt` is set.
+- "Edit this page" (end of customize.js, actions `pg.*`; `ep.*` belongs to the edit planner) is the one way to change names in place. `V.editPage` is on for the
+  whole app and also turns on `V.dashEdit`. Names go in `custom.nav`, `custom.tabs`, and `custom.texts['route|Original words']`. A press is caught in the capture phase, so the
+  button under it does not run. Text that is data (client names, greetings) must stay out: `ED_SKIP`, `edTextOk`.
+- A stage never disappears from under people silently. `stgLeave` (standard stages) and `pipe.save` (own pipelines) ask where they go; `stgSnap`/`stgBack` give Undo.
+- A website section with `tuck` is drawn with `data-tuck` and opens from any link to `#its-id` (public/js/site.js). It is always visible in the editor.
+
+## Texts and Instagram screens (3.16.0)
+
+- Both are drawn by `public/js/chat.js` (`chScreen(ig)`). Texts never shows Instagram and the other way round. Instagram has two tabs: DMs and Pipeline (`V.igTab`); the board itself is still in extra.js.
+- `S.igPeople` is one record per person on Instagram: `{ id (their number), projectId, name, user, pic, picAt, fol, fme, pin, gone, hid }`. `gone` holds ids of deleted messages and `hid` the moment a
+  whole chat was deleted; `dmSync` checks both, so a delete stays deleted. Instagram has no way to unsend from another app: every delete must say it is only here.
+- A mark is the person's pipeline column (`igStage` on their newest message). Deleting that message must carry the mark over (`chRemark`).
+- Reading: `dmPage` asks for everything (reactions, stories, replies) and steps down when a field is refused (`dmLvl`). Instagram gives details for a chat's newest 20 messages only.
+  Its picture addresses expire, so `dmKeep` copies photos into `text_media`, a few per request, while the inbox is open. It fetches only from Instagram's own hosts (`dmHost`).
+- Opening an unread chat marks it seen on Instagram. A reply more than a day after their last message goes with Meta's human agent tag and only when a person wrote it (`t.late`, never `auto`).
+- No Instagram logo or wordmark anywhere in it.
+
+## Forms save as they go (3.17.0)
+
+- `form.early`: the first save (email or phone given) makes the lead through `POST /api/public/form/:token`. Every later answer goes to `/more` with the resume key, which can only add to
+  that lead, never start one; that is why it has a larger limit. `early()` in forms.js runs one save at a time and keeps only the newest answers waiting. `earlyStop()` must run before the finished form is sent.
+- `style.qNums` numbers the questions of a one-at-a-time form. Off when missing, on purpose (Peyton, Dec 28).
+- `form.partAt` (with `early`): the question a form is partly sent from. Nothing is saved before people move on from it, and later answers are added as above. No form says anything about saving (Peyton, Dec 28).
+
+## Scheduler (3.19.0)
+
+- `VIEWS.scheduler` has five tabs (`V.schTab`); the event editor is a page (`ET`, `etPage`), not a window. `etRead()` must be called before anything that draws again.
+- The booking screen (`bookingBody`) lays itself out by its own width (container queries), so the page, an embed, the portal and the preview agree. `spvIn()` runs it with unsaved settings.
+- Look: `S.settings.book`, and `type.look` with `on` for one event. Always read through `bookLook(type)`, which cleans it.
+- Hours: `days` (weekly), `over` (dates; an empty list is a day off), `tz` for a host with their own hours. Always read through `hostDay` / `typeWins`. All stored times are the studio's clock.
+- An event type never touches the pipeline. Workflows on `appointment_booked` do: `trigger.add` adds someone new, `step.fwd` only moves people forward. `schedFlows()` made these once from the old settings (`noLead`, `projType`, `plain`).
+- Cancelled, moved, missed and kept calls are the same: `cancelAppt`, `moveAppt` and `appt.outcome` only start `appointment_cancelled`, `appointment_rescheduled`, `appointment_noshow` and `appointment_showed`. The stage step's `only` says from where it moves people (`STAGE_ONLY`, `stageFits`). A workflow of only such steps (`callMover`) is done on the spot. `otherFlow()` makes the one for bookings from another calendar that match no event type (`typeId: '@other'`).
+- `bookSales(ctx)`: an event that counts as a sales call, or whose workflow moves people to a call booked stage, is matched to the open lead before a client.
+- `plain` now only means "not a sales call in the numbers" and keeps a workflow with no event type named from running.
+- `meta` key `busydays:<studio>` holds event days with the version of `projects` they came from, so the booking page need not read the leads.
