@@ -1504,3 +1504,29 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - **What an outside form brings.** `formTrack` (auto.js) reads ad tracking from any shape of webhook, by name or out of a page address, into `p.tracking`; those lines are left out of the notes.
   `formSource` turns the answer to "How did you find me" into `p.source`. The owner can name the question (`settings.formSource`; `-` means none). `meta.formIn.qs` keeps the questions only, never answers.
 - **Boards.** A card held near a board's edge scrolls it (views-a.js, for every `.kanban` and `.pboard`). "See all columns" on Instagram is `igFit`, kept on the device, not in the studio's settings.
+
+## 3.26.0
+
+- **Form results by any days.** `fbStatsPick` and `fbsRange` (formbuilder.js); `/api/formstats` takes `from` and `to`, both included (`days` still works). A ready-made time frame is remembered on the device, picked dates are not.
+- **Counts are filed under the studio's own day** (`studioDay` in worker.js). Before this version they were filed under the UTC day, and those older counts cannot be split again.
+- Counts are kept for ten years, so All time means it.
+
+## 3.26.2
+
+- **The back link on a lead or a call** is `wayBack(other)` (ui.js), never a fixed link. `WAY.from` holds where each was opened from, `WAY.pos` how far each page was scrolled; both live in this tab only (sessionStorage).
+  `go(to, { keep: true })` goes back without changing where the page was opened from. Previous and Next pass `walk`, so the whole walk still goes back to its list.
+- **Pages a client or visitor opens never load the whole studio.** Use `seeStudio(sid, base, SEE.x, fn)` (worker.js) for anything that only reads; `withStudio` is for work that saves. When such a page starts reading another list, add it to `SEE`, or it will look empty there.
+  A published website is also kept in memory against the versions of its lists (`siteLook`), so a published change shows on the next visit.
+
+## 3.27.0
+
+- **No locked pipelines.** New studios are unlocked at sign-up (`stdUnlock` in `seedStudio` and `starterSetup`). `meta.unlocked` means the stages are the studio's own; `pipeAdopt` (run by `ensureStages`) then gives any lead without a pipeline one, so Main and Booked never come back. Older studios see Main and Booked until they press Make it mine (`pipe.mine`), with Undo.
+- **Deleting a pipeline** (`pipe.del`, `pdelGo`) asks where each stage's people go, moves its forms, and never deletes the last one. `stgSnap`/`stgBack` now also hold each lead's and form's pipeline.
+- **Tab order** is the order of `settings.pipelines`; change it only through `pipeOrder`, which first writes down where new leads start.
+- **The database can be on another continent** (Peyton's own is in Asia Pacific), so every query can cost 200 ms or more. Ask as few times as possible, in one `qAll`. Local tests hide this.
+- **Website pages and pictures at the edge** (`edgeServe`, worker.js), on a studio's own domain only. A page is kept only when site.js marks it (`X-Site-Page`), and a save writes a new mark (`edgeMark`). Never mark a page that holds anything private.
+
+## 3.27.1
+
+- **Where the database is.** `/api/status/db` times a one-word question and reads the region from D1's own answer (`served_by_region`); Status shows it (`dbRow`). Over 90 ms counts as far away.
+- Cloudflare fixes the region when the database is made. The one-click install has a "Database location hint" menu, and the install page (docs/index.html) suggests a choice from the visitor's time zone. `wrangler.jsonc` has no setting for it. The region list is in both status.js and docs/index.html: change them together.
