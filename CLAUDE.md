@@ -1534,7 +1534,41 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 ## 3.28.0
 
 - **People with access** (`p.guests`, `guestsCard` in views-b.js, `addGuest` and friends in engine.js). A planner or a parent has a link of their own and sees what is ticked: `plan` (date, place, timeline, shared files) and `money` (invoices, which they can also pay).
-  They are never payers or signers, so nothing that looks for those finds them. Every rule is on the server in src/ctx-extra.js: `guestSlice` names each thing they get, `fileReach` the files, `payable` and `portalOp` the paying. Anything not named is refused; keep it that way.
+  They are never payers or signers (full access is the exception, see 3.30.0), so nothing that looks for those finds them. Every rule is on the server in src/ctx-extra.js: `guestSlice` names each thing they get, `fileReach` the files, `payable` and `portalOp` the paying. Anything not named is refused; keep it that way.
   Pages know them by `settings.guest` (with `payerView` also set, which hides what is the client's own). `?look=1` opens their page without counting as opened. Emails to them carry `py`, so `notTheirs` keeps them off the clients' page.
   The Day-of page (`/v/`) is still there: one shared link with a message board. The link of a payer (`p.payers`) is for someone who signs a payment agreement.
 - **An invoice without a package is called "Services".** `ensureTitles` renames the old "Photography services" ones. The payment block makes no promise that anything is secure; it says where the button goes.
+
+## 3.28.1
+
+- **Leaving a window by accident** goes through `modalLeave` (ui.js): a click outside, Escape and Back. It asks when something typed in a form is not saved (`LEAVE_W.typed`). The Close button and a finished save use `closeModal`. A click counts as outside only when the press began and ended there, so highlighting text never closes a window. Any new pop-up with its own background needs the same rule (`outside` in gallery.js).
+- **The email that goes with a document** is kept as a draft too (`drDocKeep`, `drDocBack` in drafts.js), one per document. `drHolds` says when a draft has it, so nothing is asked.
+
+## 3.28.2
+
+- **Nothing is laid over the page in the builder.** The section bar (`.sb-tools`) is gone on purpose; do not bring it back. Up, Down, Copy and Hide are `cvSecRow`, first in the panel of a picked section.
+- **A change made on the page ends with `cvDone`** (or `sbKeep`): that saves it and closes the Undo step. `sbMark(1)` alone only marks the start. `cvDirty` makes the section draw again, so the screen never keeps something the draft does not have.
+- **The builder's panels wait while the mouse button is down** (`CV_DOWN`), or the button being pressed is replaced before the press ends and nothing happens.
+- **Anything that takes time to arrive** (an upload) finds its place with `sbPin(path)`, never with the path itself: pieces move, pages change, Undo replaces the draft.
+- The phone layout of the app ends at 900px. The folded menu starts at 901px. Keep the two together.
+
+## 3.29.0
+
+- **Two kinds of amounts.** What a client owes, paid or gets back is always the full amount (`invTotals`, `projMoney().total/paid/balance`, `payments()[].amount`). What the studio's own numbers show leaves out invoice lines with `noCount` ("Don't count in my numbers"): `projMoney().count`, `payments()[].count`, and the paid lines of `moneyLines()`. A new report, goal or booked value uses `count`. Tax exports (`rep.export`, `qbRows`) use `amount`.
+- `partCut(inv, part, back)` is the left-out part of one payment or refund. It is rounded along the schedule, so the parts add up to `invCut(inv)`. Late fees always count.
+- **The mark is private.** Every client copy of an invoice or add-on goes through `noMark` (ctx-extra.js). A new way to show an invoice to a client needs it too.
+- An add-on carries `noCount` to the lines made from it (`finalItems`, `selectProposal`, `invoice.addfrom`). Changing the add-on does not change invoices that exist.
+- **Only the email being written clears its draft** (`DR_OWN` in drafts.js). A contract, an invoice or an email to many leaves it alone.
+
+## 3.30.0
+
+- **Full access** (`sees` holds `all`; `guestFull`, `fullGuests`): a second main client with a link of their own. `projectByToken` answers for their link, so everything the client can do works there. `fullByToken(token)` says it was them: use it wherever a name or an email is written down (paidBy, the audit trail, a message's `by`, a booking, Stripe's receipt).
+- **Their page never holds the client's own link**: `portalToken` is theirs, and `portalSlice` swaps the client's link in old emails. Anything new sent to the page that can hold a link needs the same, or removing them would not close everything.
+- The password on the client's page is not asked for on their link, as with everyone in `p.guests`.
+- **A document goes out with the link of whoever is in the To box** (`guestByMail`). `docWho` picks who it starts with; `p.docsTo` remembers the last choice. Such an email is marked `py`, so it never shows on the page.
+- They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
+- Automatic emails (reminders, receipts) still go to the client only.
+
+## 3.31.0
+
+- **An alert about a lead names its form**: `formLabel(form)` (what was typed in `form.alertAs`, or the form's name without brackets) goes along on `lead.created` as `form` and on `lead.again` as `label`. `leadWords` puts "lead" after it once. Leads from anywhere else keep "New lead", with where they came from in the body.
