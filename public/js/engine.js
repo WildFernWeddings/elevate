@@ -102,7 +102,9 @@ function reachNote(p, id, ts) { const r = (S.settings.stages.find(s => s.id === 
    For history from before leads kept track, it reads what is there: the stage they sit in now, and calls or meetings on their record. */
 function leadCall(p, met) {
   const st = S.settings.stages.find(s => s.id === p.stage) || {}, has = r => (p.reached || []).includes(r) || (p.status !== 'lost' && st.role === r), acts = p.activity || [];
-  const won = p.status !== 'lost' && ((p.reached || []).some(r => r === 'won' || r === 'active' || r === 'done') || (st.role ? ['won', 'active', 'done'].includes(st.role) : st.kind !== 'lead'));
+  // Moved back to a lead stage: the sale is off, unless they closed on another board and only started something new here.
+  const off = st.kind === 'lead' && st.role !== 'none' && !keptAll(p).length;
+  const won = p.status !== 'lost' && !off && ((p.reached || []).some(r => r === 'won' || r === 'active' || r === 'done') || (st.role ? ['won', 'active', 'done'].includes(st.role) : st.kind !== 'lead'));
   const call = ['call', 'taken', 'noshow', 'cancelled', 'resched'].some(has) || (met ? met.has(p.id) : false) || acts.some(a => a.type === 'meeting' || a.type === 'call notes');
   const took = has('taken') || (call && (won || has('followup'))) || acts.some(a => a.type === 'call notes'), miss = !took && (has('noshow') || has('cancelled'));
   return { call, took, miss, won };
@@ -197,6 +199,38 @@ function pipeStageFor(p, id) {
   const alt = want && want !== 'lead' ? mine.find(s => s.kind === want) || mine.find(s => s.kind !== 'lead') : null;
   return alt ? alt.id : p.stage;
 }
+/* A sale stays on the board it was made on. When somebody closes in one pipeline and is handed to the next, `p.kept[pipeline]` holds the stage they
+   closed in, so that board goes on showing them there while p.pipe and p.stage follow where they are now. It is one record: money counts once. */
+const isSale = st => (st.role ? st.role === 'won' : st.kind === 'booked' && st.id !== 'editing');
+function keptStage(p, plId) {
+  if (!p || !plId || p.pipe === plId || p.status !== 'active' || !(p.pipes || []).includes(plId)) return '';
+  const pl = (S.settings.pipelines || []).find(x => x.id === plId); if (!pl) return '';
+  const own = stagesOn().filter(s => (s.only ? s.only === pl.id : !(pl.stages || []).length || pl.stages.includes(s.id)) && s.kind !== 'lead' && s.role !== 'none'); if (!own.length) return '';
+  let id = (p.kept || {})[plId];
+  if (id === undefined) {   // closed before this was written down (3.32.0): the history says which stage it was
+    const a = p.activity || [];
+    for (let i = 0; i < a.length - 1 && !id; i++) if (a[i].type === 'stage' && /^Moved to the .+ pipeline$/.test(a[i].text)) { const m = /^Moved to (.+?)( automatically)?$/.exec(a[i + 1].text || ''), hit = m && own.find(s => s.name === m[1]), nx = (S.settings.pipelines || []).find(x => x.id === pl.wonTo); if (hit) id = hit.id; else if (m && nx && a[i].text === `Moved to the ${nx.name} pipeline` && i && / automatically$/.test(a[i - 1].text || '')) id = '-'; }   // handed over from a stage since renamed or removed
+  }
+  if (!id) return ''; if (own.some(s => s.id === id)) return id;
+  return (own.find(isSale) || own[0]).id;   // that stage was removed: the first closed stage there is
+}
+const keptAll = p => (p.pipes || []).map(id => ({ pipe: (S.settings.pipelines || []).find(x => x.id === id), stage: keptStage(p, id) })).filter(x => x.pipe && x.stage);
+/* Put somebody in any stage of any pipeline. A closed stage of a board they already closed on only corrects which sale it was: they stay where they are now.
+   An earlier stage of that board brings them back to it. */
+function moveTo(p, id, opt = {}) {
+  const st = stage(id), pls = S.settings.pipelines || [], to = st.only || (opt.pipe !== undefined ? opt.pipe : p.pipe) || '', cur = pls.some(x => x.id === p.pipe) ? p.pipe : '';
+  if (to !== cur) {
+    if (to && keptStage(p, to) && st.kind !== 'lead' && st.role !== 'none') { if (keptStage(p, to) === id) return 'same'; p.kept = Object.assign({}, p.kept, { [to]: id }); log(p, 'stage', `Sale changed to ${st.name}`, opt.ts); return 'kept'; }
+    pipeTo(p, to);
+  }
+  setStage(p, id, opt); return '';
+}
+// Change which pipeline somebody is in, remembering the one they leave.
+function pipeTo(p, to) {
+  reachNote(p, p.stage, p.stageAt);
+  if (p.pipe && p.pipe !== to) { if (!(p.pipes || []).includes(p.pipe)) p.pipes = (p.pipes || []).concat(p.pipe); p.kept = Object.assign({}, p.kept, { [p.pipe]: p.status === 'active' && isSale(stage(p.stage)) ? p.stage : '' }); }
+  if (to) { p.pipe = to; if (p.kept && to in p.kept) { p.kept = Object.assign({}, p.kept); delete p.kept[to]; } } else delete p.pipe;
+}
 function setStage(p, id, opt = {}) {
   if (opt.auto && !opt.step && (S.settings.pipelines || []).some(x => x.id === p.pipe && x.auto === false)) return;   // this pipeline is moved by hand only
   id = pipeStageFor(p, id);
@@ -205,11 +239,13 @@ function setStage(p, id, opt = {}) {
   const from = p.stage; reachNote(p, from, p.stageAt); p.stage = id; p.stageAt = opt.ts || nowISO(); stageCallOutcome(p, from, id); reachNote(p, id, opt.ts);
   const st = stage(id); if (opt.auto && !opt.silent && !opt.step) autoLog(p, 'Moved to ' + st.name, opt.why || 'The stage before it was finished', 'move');
   log(p, 'stage', `Moved to ${st.name}${opt.auto ? ' automatically' : ''}`, opt.ts);
-  if (st.kind !== 'lead' && st.role !== 'none' && !p.bookedAt) { p.bookedAt = opt.ts || nowISO(); ensureDeliverables(p); }
+  if (st.kind !== 'lead' && st.role !== 'none' && !p.bookedAt) { p.bookedAt = p.unbooked && dayOf(p.unbooked.on) === today() ? p.unbooked.at : opt.ts || nowISO(); delete p.unbooked; ensureDeliverables(p); }
+  // Taken back to a lead stage: no longer a booking, so no number counts it. Closed again the same day, it keeps its first date.
+  else if (st.kind === 'lead' && st.role !== 'none' && p.bookedAt && (S.settings.stages.find(s => s.id === from) || {}).kind !== 'lead' && !keptAll(p).length) { p.unbooked = { at: p.bookedAt, on: nowISO() }; p.bookedAt = null; }
   if (!opt.silent) { emit('stage.changed', p, { stage: id, stage_name: st.name }); trigger('stage_entered', p, { stageId: id, from }); }
   // A pipeline can hand its new clients to another pipeline (a sales pipeline to a delivery one): they land in its first stage.
   const plw = !opt.noHop && st.kind !== 'lead' && st.role !== 'none' ? (S.settings.pipelines || []).find(x => x.id === p.pipe && x.wonTo && x.wonTo !== x.id) : null, to = plw ? (S.settings.pipelines || []).find(x => x.id === plw.wonTo) : null;
-  if (to) { const own2 = stagesOn().filter(s2 => s2.only === to.id), first = (own2.length ? own2 : stagesOn().filter(s2 => !s2.only && (!to.stages || !to.stages.length || to.stages.includes(s2.id))))[0]; if (first) { if (!(p.pipes || []).includes(p.pipe)) p.pipes = (p.pipes || []).concat(p.pipe); p.pipe = to.id; log(p, 'stage', `Moved to the ${to.name} pipeline`, opt.ts); setStage(p, first.id, { auto: true, step: true, noHop: true, ts: opt.ts, silent: opt.silent }); } }
+  if (to) { const own2 = stagesOn().filter(s2 => s2.only === to.id), first = (own2.length ? own2 : stagesOn().filter(s2 => !s2.only && (!to.stages || !to.stages.length || to.stages.includes(s2.id))))[0]; if (first) { if (!(p.pipes || []).includes(p.pipe)) p.pipes = (p.pipes || []).concat(p.pipe); p.kept = Object.assign({}, p.kept, { [p.pipe]: st.id }); delete p.kept[to.id]; p.pipe = to.id; log(p, 'stage', `Moved to the ${to.name} pipeline`, opt.ts); setStage(p, first.id, { auto: true, step: true, noHop: true, ts: opt.ts, silent: opt.silent }); } }
 }
 /* The pipeline tells us how a call went: moving someone to "No-show or canceled" marks their call as missed, and
    moving them on from "Call booked" to a later stage means the call happened. */
