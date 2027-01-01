@@ -190,13 +190,13 @@ function createLead(d, opt = {}) {
   };
   if (p.portalToken) setPortalName(p, slugFor(p));
   if (!opt.silent || opt.home) { const hp = homePipe(), f1 = hp && S.settings.stages.find(s => !s.off && s.only === hp.id && s.kind === 'lead' && s.role !== 'lost'); if (f1) { p.pipe = hp.id; p.stage = f1.id; } }
-  if (opt.pipe) pipeStart(p, opt.pipe);   // sent to one pipeline by name (a form's own choice): that wins over where new leads usually start
+  if (opt.pipe) pipeStart(p, opt.pipe); if (opt.stage && stagesOn().some(s => s.id === opt.stage)) { p.stage = opt.stage; if (opt.pipe === '') delete p.pipe; }   // sent to one pipeline by name (a form's own choice): that wins over where new leads usually start
   // Who it belongs to: the person named, or whoever new leads go to (Team, then People). An import names its own owners.
   const own = opt.ownerId !== undefined ? opt.ownerId : !opt.silent ? leadOwnerNext() : ''; if (own) p.ownerId = own;
   S.projects.push(p);
   log(p, 'lead', `New lead via ${opt.via || p.source}`, opt.ts);
   if (!opt.silent && replyCfg().on) p.replyDue = nowISO();   // a first reply is drafted once the rest of what they sent is saved
-  if (!opt.silent) { emit('lead.created', p, { via: opt.via || p.source, ...(opt.form ? { form: opt.form } : {}) }); trigger('lead_created', p); }
+  if (!opt.silent) { emit('lead.created', p, { via: opt.via || p.source, ...(opt.form ? { form: opt.form } : {}), ...(opt.fid ? { fid: opt.fid } : {}) }); trigger('lead_created', p); }
   return p;
 }
 // A lead in a pipeline of its own stays on that pipeline's stages. An automatic move to a stage the pipeline does not use
@@ -341,7 +341,21 @@ function briefing() {
 }
 function conflictsFor(p) {
   if (!p.eventDate) return [];
-  return S.projects.filter(o => o.id !== p.id && o.status === 'active' && o.eventDate === p.eventDate && o.bookedAt && !dateLetGo(o));
+  const l = S.projects.filter(o => o.id !== p.id && o.eventDate === p.eventDate && o.status === 'active' && o.bookedAt && !dateLetGo(o)); return l.length >= clashCfg().many ? l : [];
+}
+/* Two open leads who want the same day. settings.clash: leads (false turns this off) and many (how many events the studio can do in one day,
+   which also decides when a booked day counts as taken). First replies and the workflow test go by booked days only, never by this. */
+const clashCfg = () => { const x = S.settings.clash || {}; return { leads: x.leads !== false, many: Math.min(20, Math.max(1, Math.round(Number(x.many)) || 1)) }; };
+const leadWaits = p => p.status === 'active' && !p.bookedAt && !p.notLead && stage(p.stage).kind === 'lead' && stage(p.stage).role !== 'lost';
+function leadClash(p) {
+  if (!p.eventDate || p.eventDate < today() || !clashCfg().leads || !leadWaits(p)) return [];
+  const l = S.projects.filter(o => o.id !== p.id && o.eventDate === p.eventDate && o.contactId !== p.contactId && leadWaits(o)), booked = clashCfg().many > 1 ? S.projects.filter(o => o.eventDate === p.eventDate && o.status === 'active' && o.bookedAt && !dateLetGo(o)).length : 0;
+  return l.length + 1 + booked > clashCfg().many ? l : [];
+}
+// The tag on a card: who has the day, or who else wants it. Somebody booked comes first.
+function clashTag(p) {
+  if (stage(p.stage).kind !== 'lead') return null; const nm = l => (l.length > 1 ? l.length : projLabel(l[0]).length > 26 ? projLabel(l[0]).slice(0, 25).trim() + '…' : projLabel(l[0])), all = l => l.map(projLabel).join(', '), b = conflictsFor(p); if (b.length) return { text: b.length > 1 ? `Date taken by ${b.length} bookings` : `Date taken by ${nm(b)}`, tone: 'bad', all: all(b) };
+  const l = leadClash(p); return l.length ? { text: l.length > 1 ? `Clashes with ${l.length} leads` : `Clashes with ${nm(l)}`, tone: 'warn', all: all(l) } : null;
 }
 function projMoney(p) {
   const invs = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft');
@@ -988,12 +1002,17 @@ function applyMapped(form, answers, p, c) {
   });
 }
 function submitForm(fs, answers, opt = {}) {
-  const p = proj(fs.projectId), f = S.forms.find(x => x.id === fs.formId);
+  const p = proj(fs.projectId), f = S.forms.find(x => x.id === fs.formId), walk = cfTalk(f) ? cfWalk(f, answers) : null; answers = walk ? walk.a : cfCalcs(f, answers);
   fs.answers = answers; fs.status = 'submitted'; fs.submittedAt = opt.ts || nowISO();
   applyMapped(f, answers, p, contactOf(p));
-  log(p, 'form', `Questionnaire completed: ${f.name}`, opt.ts);
+  log(p, 'form', `Questionnaire completed: ${f.name}`, opt.ts); if (walk && walk.end) formEnded(p, f, walk.end, fs);
   if (!opt.silent) timelineDraft(p);
   if (!opt.silent) { emit('form.submitted', p, { form: f.name }); trigger('form_submitted', p, { formId: f.id }); }
+}
+// Somebody reached one of the form's own endings: it is written down with their answers, and its tag goes on the person (which can start a workflow).
+function formEnded(p, form, e, fs) {
+  const x = fs || S.formSends.filter(s => s.formId === form.id && s.projectId === p.id).pop(), name = String(e.name || '').trim().slice(0, 60) || 'An ending', tag = String(e.tag || '').trim().slice(0, 40), c = contactOf(p); if (x) { x.end = e.id; x.endName = name; }
+  log(p, 'form', `Ending of "${form.name}": ${name}`); if (!tag || !c) return; c.tags = Array.isArray(c.tags) ? c.tags : []; if (c.tags.some(t => String(t).toLowerCase() === tag.toLowerCase())) return; c.tags.push(tag); trigger('tag_added', p, { tag });
 }
 // The priced answers of a form, as lines with their prices. The amounts come from the form as the studio saved it, never from the page.
 function formQuote(form, a) { const out = []; ((form || {}).fields || []).forEach(fl => { if (!fl.priced) return; const v = String((a || {})[fl.id] || ''); if (!v) return; if (fl.type === 'checkbox') { const n = Number((fl.prices || [])[0]) || 0; if (n) out.push({ desc: fl.label, price: n }); return; } const l = fl.type === 'checks' ? optPicks(v, fl.options) : [v]; (fl.options || []).forEach((o, i) => { const n = Number((fl.prices || [])[i]) || 0; if (n && l.includes(o)) out.push({ desc: `${fl.label}: ${o}`, price: n }); }); }); return out; }
@@ -1026,13 +1045,11 @@ function formExtras(p, form, answers, d) {
 /* ---------- what a form does with a lead after it is sent: its pipeline, and events for Meta ---------- */
 const metaName = v => String(v || '').replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 50);
 const FORM_OPS = [['is', 'is'], ['not', 'is not'], ['has', 'contains'], ['filled', 'is answered'], ['empty', 'is empty']];
+// For a number: a number question, a choice with a number behind it, or a calculated number.
+const FORM_NUMS = [['gt', 'is more than'], ['gte', 'is at least'], ['lt', 'is less than'], ['lte', 'is at most']], formHasNum = fl => !!fl && (['number', 'calc'].includes(fl.type) || (!!fl.num && ['select', 'radio', 'checks', 'checkbox'].includes(fl.type)));
+const opWords = op => (FORM_OPS.concat(FORM_NUMS).find(o => o[0] === (op || 'is')) || [0, 'is'])[1];
 // One rule: every condition must be true (or any one of them, when the rule says so). A rule with no conditions is always true.
-function formRuleHit(rule, form, answers) {
-  const when = (rule.when || []).filter(c => c && c.f), low = v => String(v == null ? '' : v).trim().toLowerCase();
-  const ok = c => { const fl = form.fields.find(x => x.id === c.f); if (!fl) return false; const raw = low((answers || {})[c.f]), list = fl.type === 'checks' ? optPicks(raw, (fl.options || []).map(low)) : [raw], v = low(c.v);
-    return c.op === 'filled' ? !!raw : c.op === 'empty' ? !raw : c.op === 'has' ? !!v && raw.includes(v) : c.op === 'not' ? !list.includes(v) : list.includes(v); };
-  return !when.length || (rule.any ? when.some(ok) : when.every(ok));
-}
+function formRuleHit(rule, form, answers) { return !(rule.when || []).some(c => c && c.f) || cfHit(rule, form, answers); }
 function formAfter(p, form, answers, key) {
   if (!p) return;
   if (form.pipe && !p.pipe) pipeStart(p, form.pipe);   // a new lead is already there (createLead); this is for somebody known who was in no pipeline
@@ -1063,7 +1080,27 @@ const seqFits = (c, s) => s.status === 'on' && !(s.seq || {})[c.id] && (c.trig =
 function formToList(form, answers) {
   const L = form.list || {}; if (form.kind !== 'lead' || !L.mode) return; const a = answers || {}, box = (form.fields || []).find(x => x.listAgree), yes = !!(box && a[box.id]); if (L.mode === 'agree' && !yes) return;
   const d = formLeadData(form, a), mail = d.email || a[((form.fields || []).find(x => x.type === 'email') || {}).id];
-  listJoin({ email: mail, name: d.name, tags: [L.tag || form.name], source: 'Form: ' + form.name, agreed: yes }); autoLog(null, 'Added ' + (d.name || mail || 'someone') + ' to your email list', 'They sent the form "' + form.name + '"');
+  const r = listJoin({ email: mail, name: d.name, tags: [L.tag || form.name], source: 'Form: ' + form.name, agreed: yes }); autoLog(null, 'Added ' + (d.name || mail || 'someone') + ' to your email list', 'They sent the form "' + form.name + '"'); return r;
+}
+/* ---------- a form that only adds people to the email list (form.only === 'list') ----------
+   No lead, no contact and no pipeline card. Workflows need a lead, so they do not run; a sequence that starts with the tag does the emailing. */
+const formListOnly = f => !!f && f.kind === 'lead' && f.only === 'list';
+/* What somebody answered, as [question, answer], for the studio's own emails. Left out: what the email already says (name, email, phone), and anything never shown on the form.
+   Square brackets and stars are taken out of what a stranger typed, so an answer can never turn into a link or a button in the email. */
+const ANSWER_SKIP = ['heading', 'paragraph', 'statement', 'image', 'button', 'divider', 'pagebreak', 'hidden'];
+function formAnswerRows(form, answers, all) {
+  const a = answers || {}, plain = (v, n) => String(v == null ? '' : v).replace(/\[/g, '(').replace(/\]/g, ')').replace(/\*\*+/g, '').trim().slice(0, n);
+  return ((form || {}).fields || []).filter(fl => !ANSWER_SKIP.includes(fl.type) && !fl.listAgree && (all || !['contact.name', 'contact.email', 'contact.phone'].includes(fl.map))).map(fl => [plain(cfSaid(fl.label, form, a), 300).replace(/\s+/g, ' ') || 'Answer', plain(a[fl.id], 2000)]).filter(x => x[1]).slice(0, 60);
+}
+// Somebody sent a list-only form: onto the list, what else they said kept with them, a note for the studio, and the form's own events for Meta.
+function listFormIn(form, answers, web) {
+  const d = formLeadData(form, answers), email = d.email || answers[((form.fields || []).find(x => x.type === 'email') || {}).id] || '', r = formToList(form, answers), s = r && r.sub, said = formAnswerRows(form, answers);
+  form.listN = (Number(form.listN) || 0) + 1; if (s && said.length) s.said = said.slice(0, 20).map(x => [x[0].slice(0, 120), x[1].slice(0, 500)]);
+  emit('list.joined', null, { fid: form.id, form: form.name, name: d.name || '', email, again: !!(r && !r.joined), said });
+  // One event for each person and rule, however often they send it: the id is the person's own.
+  const key = 'l.' + form.id + '.' + (s ? s.id : uid('x')), who = { name: d.name || '', email, phone: d.phone || '', web: web || {} };
+  (form.metaRules || []).slice(0, 10).forEach(r1 => { const name = metaName(r1.event); if (name && formRuleHit(r1, form, answers)) emit('action.meta', null, { name, custom: true, id: key + '.' + r1.id, who }); });
+  return s;
 }
 /* ---------- leads that are not real ---------- */
 const FAKE_MAIL = ['test.com', 'asdf.com', 'none.com', 'noemail.com', 'fake.com', 'mailinator.com', 'guerrillamail.com', '10minutemail.com', 'tempmail.com', 'temp-mail.org', 'yopmail.com', 'trashmail.com', 'sharklasers.com', 'getnada.com', 'throwawaymail.com', 'maildrop.cc', 'dispostable.com'];
@@ -1092,7 +1129,7 @@ function submitLeadForm(form, answers, opt = {}) {
      It is never counted as a new lead, and nothing that welcomes a new lead starts. */
   if (form.known) {
     p = createLead(Object.assign({ source: form.name }, d, { projectName: `${d.name || 'Someone'}: ${form.name}` }), { via: form.name, pipe: form.pipe, silent: true, home: !form.pipe }); p.notLead = true; p.firstResponseAt = p.created; formExtras(p, form, answers, d);
-    S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers }); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), known: true }); return p;
+    S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers }); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), known: true, fid: form.id }); return p;
   }
   // Somebody who is already an open lead, however old, or who booked a call before filling this in: their answers go on that lead.
   // Two different people asking about two different dates from one address (a planner, say) stay two leads. With "one lead per person" off, only a call joins them.
@@ -1102,8 +1139,8 @@ function submitLeadForm(form, answers, opt = {}) {
   }
   if (p) {
     const booked = callAhead(p) && !S.formSends.some(s => s.projectId === p.id); fillLead(p, Object.assign({ viaForm: true }, d)); wakeLead(p, `they sent "${form.name}"`); log(p, 'form', `Answered "${form.name}"`);
-    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form) }); }
-  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, form: formLabel(form), pipe: form.pipe });
+    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), fid: form.id }); }
+  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, form: formLabel(form), pipe: form.pipe, fid: form.id });
   formExtras(p, form, answers, d);
   S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers });
   return p;
@@ -1349,6 +1386,8 @@ function wfTest(t, p, run) {
     if (k === 'place') return inPlace(p, t.v);
     if (k === 'no_place') { const r = placeRead(p); return !!(r.zip || r.st || r.city || (p.place && p.place.lat != null)) || placeWords(p).length > 0; }
     if (k === 'near' || k === 'far') { const mi = milesFromHome(p), n = Number(t.v) || 0; return mi != null && (k === 'near' ? mi <= n : mi > n); }
+    if (k === 'said' && String(t.f || '').endsWith('|__end')) { const x = S.formSends.filter(y => y.projectId === p.id && y.formId === t.f.split('|')[0] && y.submittedAt).pop(); return !!x && !!t.v && (x.end || '') === (t.v === '__none' ? '' : t.v); }
+    if (k === 'said' && t.op && t.op !== 'is') { const [fid, qid] = String(t.f || '').split('|'), f = S.forms.find(y => y.id === fid), x = S.formSends.filter(y => y.projectId === p.id && y.formId === fid && y.answers && (y.submittedAt || y.answers[qid] != null)).pop(); return !!f && !!x && cfHit({ when: [{ f: qid, op: t.op, v: t.v }] }, f, x.answers); }
     if (k === 'said') { const [fid, qid] = String(t.f || '').split('|'), x = S.formSends.filter(y => y.projectId === p.id && y.formId === fid && y.answers && y.answers[qid] != null).pop(), a = x ? String(x.answers[qid]).trim().toLowerCase() : ''; return !!v && !!a && (a === v || a.split(', ').includes(v)); }
     if (k === 'date_within') return !!p.eventDate && p.eventDate >= today() && p.eventDate <= addDays(today(), Math.max(0, Number(t.v) || 0));
     if (k === 'source') return !!v && (String(p.source || '') + ' ' + JSON.stringify(p.tracking || {})).toLowerCase().includes(v);
@@ -1360,7 +1399,7 @@ function wfTest(t, p, run) {
 function wfIf(s, p, run) { const ts = (s.tests || []).filter(t => WF_TESTS[t.k]); if (!ts.length) return true; return s.any ? ts.some(t => wfTest(t, p, run)) : ts.every(t => wfTest(t, p, run)); }
 // A long question named in a few words: its last sentence, cut at a word.
 const shortQ = l => { const s = String(l || '').trim(); if (s.length <= 60) return s; const last = s.split(/(?<=[.!?])\s+/).pop(), t = last.length > 12 ? last : s; return t.length <= 60 ? t : t.slice(0, 58).replace(/\s+\S*$/, '') + '…'; };
-function wfTestText(t) { const d = WF_TESTS[t.k]; if (!d) return ''; if (t.k === 'near') return 'It is within ' + (t.v || 0) + ' miles of home'; if (t.k === 'far') return 'It is more than ' + (t.v || 0) + ' miles from home'; if (t.k === 'place') return 'It is in ' + (t.v || ''); if (t.k === 'said') { const [fid, qid] = String(t.f || '').split('|'), q = ((S.forms.find(f => f.id === fid) || {}).fields || []).find(f => f.id === qid); return '"' + (q ? shortQ(q.label) : 'a question') + '" is ' + (t.v || ''); }
+function wfTestText(t) { const d = WF_TESTS[t.k]; if (!d) return ''; if (t.k === 'near') return 'It is within ' + (t.v || 0) + ' miles of home'; if (t.k === 'far') return 'It is more than ' + (t.v || 0) + ' miles from home'; if (t.k === 'place') return 'It is in ' + (t.v || ''); if (t.k === 'said') { const [fid, qid] = String(t.f || '').split('|'), f0 = S.forms.find(f => f.id === fid) || {}, q = (f0.fields || []).find(f => f.id === qid); if (qid === '__end') return 'The ending they reached is ' + (t.v === '__none' ? 'the usual thank-you' : '"' + (((f0.ends || []).find(e => e.id === t.v) || {}).name || 'an ending') + '"'); return '"' + (q ? shortQ(cfSaid(q.label, f0)) : 'a question') + '" ' + opWords(t.op) + (['filled', 'empty'].includes(t.op) ? '' : ' ' + (t.v || '')); }
   if (d[1] === 'form') return d[0].replace('this form', '"' + ((S.forms.find(f => f.id === t.v) || {}).name || 'a form') + '"');
   return d[0] + (d[1] === 'stage' ? ' ' + stage(t.v).name : d[1] ? ' ' + (t.v == null ? '' : t.v) : ''); }
 // A step inside a path is left out when the client went down the other path (or when the "If" it hangs from was itself left out).

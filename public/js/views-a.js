@@ -90,6 +90,8 @@ function attention() {
   S.appts.filter(x => x.status === 'confirmed' && !x.outcome && x.start.slice(0, 10) < td && dayDiff(td, x.start.slice(0, 10)) <= 21).forEach(x => out.push({ tone: '', text: `Did ${x.name} show up for ${x.title} on ${fmtD(x.start.slice(0, 10))}?`, to: 'scheduler', btn: 'Mark it' }));
   S.tasks.filter(t => !t.done && !t.hidden && t.reminded && taskMine(t)).forEach(t => out.unshift({ tone: 'accent', text: `Reminder: ${t.title}`, to: 'tasks', btn: 'Open' }));
   activeProjects().filter(p => stage(p.stage).kind === 'lead' && conflictsFor(p).length).forEach(p => out.push({ tone: 'warn', text: `${projLabel(p)} asked about ${fmtD(p.eventDate)}, a date you already have booked`, to: 'project-' + p.id, btn: 'Open' }));
+  // two leads after the same day: one line for each day, while the newer of them is a week old or less
+  { const days = {}; activeProjects().forEach(p => { if (p.eventDate && !days[p.eventDate] && Date.now() - Date.parse(p.created) < 7 * 864e5) { const l = leadClash(p); if (l.length) { days[p.eventDate] = 1; out.push({ tone: 'warn', text: `${projLabel(p)} and ${l.length > 1 ? l.length + ' other leads' : projLabel(l[0])} want the same date, ${fmtD(p.eventDate)}`, to: 'project-' + p.id, btn: 'Open' }); } } }); }
   activeProjects().forEach(p => (p.deliverables || []).filter(d => !d.done && d.due && dayDiff(d.due, td) <= 7 && p.eventDate < td).forEach(d => out.push({ tone: d.due < td ? 'bad' : '', text: `${d.name} for ${projLabel(p)} ${d.due < td ? 'was due ' + fmtD(d.due) : 'is due ' + fmtD(d.due)}`, to: 'project-' + p.id, tab: 'deliverables', btn: 'Open' })));
   return out;
 }
@@ -274,7 +276,7 @@ VIEWS.dashboard = () => {
         return `<div class="card" data-dash="sources"><div class="card-head"><h2>Where leads come from</h2></div>${rows.length ? `<p class="small muted" style="margin-bottom:8px">Most inquiries: <b>${esc(top[0])}</b>${topB && topB[1].b ? `. Most bookings: <b>${esc(topB[0])}</b>` : ''}.</p><div class="list">${rows.slice(0, 6).map(([k, r]) => `<div class="item"><div class="grow"><b>${esc(k)}</b></div><span class="small muted">${r.n} lead${r.n === 1 ? '' : 's'} · ${r.b} booked</span></div>`).join('')}</div>` : '<p class="small muted">Nothing yet. Sources fill in as leads arrive.</p>'}</div>`; })()}
       ${typeof adsCard === 'function' ? adsCard() : ''}
   ${lean ? '</details>' : flat ? '' : `</div><details class="home-rest" id="home-more" ${V.dashEdit || V.homeAll ? 'open' : ''}><summary data-act="home.rest">More numbers</summary>${numsBlock}</details><div>`}
-  </div></div></div>`;
+  </div></div>${typeof rfHome === 'function' ? rfHome() : ''}</div>`;
 };
 // The four numbers count up once when Home opens. With "reduce motion" on, they are simply shown.
 function homeCount() {
@@ -290,11 +292,12 @@ const stageDays = p => Math.max(0, dayDiff(today(), dayOf(p.stageAt || p.created
 const ageDot = p => { const d = stageDays(p); if (stage(p.stage).kind !== 'lead' || p.status === 'lost' || d < 3) return ''; return `<i class="k-age ${d >= 14 ? 'a3' : d >= 7 ? 'a2' : 'a1'}" title="${d} days in this stage" aria-label="${d} days in this stage"></i>`; };
 const initials = n => String(n || '').replace(/&/g, ' ').split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase() || '?';
 const EYE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const clashPill = p => { const t = clashTag(p); return t ? `<span class="pill k-clash ${t.tone}" title="${esc(t.all)}">${esc(t.text)}</span>` : ''; };
 function leadCard(p) {
-  const c = contactOf(p), mm = projMoney(p), conflict = stage(p.stage).kind === 'lead' && conflictsFor(p).length;
+  const c = contactOf(p), mm = projMoney(p);
   const fresh = isNewStage(p) && !p.firstResponseAt, want = typeof cardWant === 'function' ? cardWant() : ['date', 'venue', 'value', 'source', 'alerts'], w = k => want.includes(k), small = typeof cardSize === 'function' && cardSize();
   const past = V.route === 'pipeline' && keptHere(p);
-  const foot = [past ? `<span class="tag k-now">Now in ${esc(stage(p.stage).name)}</span>` : '', w('value') && mm.total ? `<span class="small num k-value">${money(mm.total)}</span>` : '', w('source') && p.source && !/^Imported from /.test(p.source) ? `<span class="tag k-source">${esc(p.source)}</span>` : '', w('alerts') && fresh ? pill('No reply ' + ago(p.created).replace(' ago', ''), (Date.now() - new Date(p.created)) > 864e5 ? 'bad' : 'warn') : '', w('alerts') && conflict ? pill('Date taken', 'warn') : ''].join('');
+  const foot = [past ? `<span class="tag k-now">Now in ${esc(stage(p.stage).name)}</span>` : '', w('value') && mm.total ? `<span class="small num k-value">${money(mm.total)}</span>` : '', w('source') && p.source && !/^Imported from /.test(p.source) ? `<span class="tag k-source">${esc(p.source)}</span>` : '', w('alerts') && fresh ? pill('No reply ' + ago(p.created).replace(' ago', ''), (Date.now() - new Date(p.created)) > 864e5 ? 'bad' : 'warn') : '', w('alerts') ? clashPill(p) : ''].join('');
   return `<div class="kcard${small ? ' small' : ''}" draggable="true" data-id="${p.id}" data-act="go" data-to="project-${p.id}">${w('date') && (p.eventDate || S.settings.studio.kind !== 'other') ? dateBlock(p.eventDate) : `<span class="k-av" aria-hidden="true">${esc(initials(projLabel(p)))}</span>`}<button type="button" class="k-peek" data-act="card.peek" data-id="${p.id}" title="Quick look" aria-label="Quick look at ${esc(projLabel(p))}">${EYE}</button><div class="grow"><b>${esc(projLabel(p))}${ageDot(p)}</b>${projWho(p) ? `<div class="meta k-who">${esc(projWho(p))}</div>` : ''}${w('venue') && (p.venue || S.settings.studio.kind !== 'other') ? `<div class="meta k-venue">${esc(p.venue || 'Location not set')}</div>` : ''}${typeof cardExtra === 'function' ? cardExtra(p, want) : ''}
     ${foot ? `<div class="foot">${foot}</div>` : ''}</div></div>`;
 }
@@ -652,8 +655,8 @@ ACT['leads.mail'] = () => { const ps = leadPicked().filter(p => contactOf(p).ema
   const tpls = S.emailTpls.filter(x => !x.key || !['invoice', 'reminder', 'overdue', 'apptRemind', 'contract', 'proposal'].includes(x.key));
   openModal(`Email ${Math.min(ps.length, MAIL_MAX)} ${ps.length === 1 ? 'person' : 'people'}`, `<form data-form="leads.mail" id="bulk-mail-form"><p class="small muted" style="margin-bottom:10px">Each person gets their own email, with their own name where you write {{client.firstName}}. ${skip ? `${skip} with no email address ${skip === 1 ? 'is' : 'are'} left out. ` : ''}${ps.length > MAIL_MAX ? `Only the first ${MAIL_MAX} are sent now; send the rest after. ` : ''}They go out a few each minute.</p>
     ${tpls.length ? `<label class="field"><span>Start from a template</span><select class="inp" data-chg="leads.mailTpl" id="bulk-mail-tpl"><option value="">Write it myself</option>${opts(tpls.map(x => [x.id, x.name]), '')}</select></label>` : ''}
-    ${fld('Subject', 'subject', '', { req: 1, full: 1, id: 'bulk-mail-subject' })}${area('Message', 'body', 'Hi {{client.firstName}},\n\n', { h: 200, id: 'bulk-mail-body' })}${foot(`Send to ${Math.min(ps.length, MAIL_MAX)}`)}</form>`, { wide: true }); };
-CHG['leads.mailTpl'] = v => { const t = S.emailTpls.find(x => x.id === v), s = $('#f-bulk-mail-subject'), b = $('#f-bulk-mail-body'); if (t && s && b) { s.value = t.subject || ''; b.value = t.body || ''; } };
+    ${fld('Subject', 'subject', '', { req: 1, full: 1, id: 'bulk-mail-subject' })}${rich('Message', 'body', 'Hi {{client.firstName}},\n\n', { h: 200, id: 'bulk-mail-body' })}${foot(`Send to ${Math.min(ps.length, MAIL_MAX)}`)}</form>`, { wide: true }); };
+CHG['leads.mailTpl'] = v => { const t = S.emailTpls.find(x => x.id === v), s = $('#f-bulk-mail-subject'), b = $('#f-bulk-mail-body'); if (t && s && b) { s.value = t.subject || ''; b.value = t.body || ''; rtPull(b.id); } };
 FORM['leads.mail'] = v => { const subject = String(v.subject || '').trim(), body = String(v.body || '').trim(); if (!subject || !body) return toast('Write a subject and a message.', 'bad');
   const ps = leadPicked().filter(p => contactOf(p).email).slice(0, MAIL_MAX); const sent = ps.map(p => sendEmail(p, { subject: fill(subject, p), body: fill(body, p) }, { bulk: true })), real = sent.some(m => m.status === 'sending');
   leadSel().clear(); closeModal(); toast(real ? `${ps.length} email${ps.length === 1 ? '' : 's'} on the way, a few each minute` : `${ps.length} email${ps.length === 1 ? '' : 's'} logged. Connect your email to send them for real.`); commit(); };
@@ -877,7 +880,7 @@ CHG['lv.set'] = (v, d) => { const p = proj(d.id); if (!p) return; const k = d.k;
 // A quick look at a lead from its card, without leaving the board.
 ACT['card.peek'] = d => { const p = proj(d.id); if (!p) return; const c = contactOf(p), l = lastContact(p), nx = S.tasks.filter(t => t.projectId === p.id && !t.done && !t.hidden).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'))[0], kv2 = (a, b) => `<div class="kv"><span>${a}</span><b>${b}</b></div>`;
   openModal(projLabel(p), `<div class="stack tight" id="peek"><div class="row small muted" style="gap:10px;flex-wrap:wrap">${pill(p.status === 'lost' ? 'Lost' : stage(p.stage).name, p.status === 'lost' ? 'bad' : '')}${c.email ? `<span>${esc(c.email)}</span>` : ''}${c.phone ? `<span>${esc(c.phone)}</span>` : ''}</div>
-    <div class="kvs">${kv2('In this stage', stageDays(p) === 0 ? 'Since today' : stageDays(p) + (stageDays(p) === 1 ? ' day' : ' days'))}${kv2('Last contact', l ? esc(fmtD(dayOf(l))) + ' (' + daysAgo(l) + ')' : '<span class="muted">Not yet</span>')}${nx ? kv2('Next task', esc(nx.title) + (nx.due ? ' <span class="muted">' + esc(fmtD(nx.due)) + '</span>' : '')) : ''}${p.eventDate ? kv2(kw('Event date', 'Start date'), esc(fmtD(p.eventDate))) : ''}${projMoney(p).count ? kv2('Value', money(projMoney(p).count)) : ''}</div>
+    <div class="kvs">${kv2('In this stage', stageDays(p) === 0 ? 'Since today' : stageDays(p) + (stageDays(p) === 1 ? ' day' : ' days'))}${kv2('Last contact', l ? esc(fmtD(dayOf(l))) + ' (' + daysAgo(l) + ')' : '<span class="muted">Not yet</span>')}${nx ? kv2('Next task', esc(nx.title) + (nx.due ? ' <span class="muted">' + esc(fmtD(nx.due)) + '</span>' : '')) : ''}${p.eventDate ? kv2(kw('Event date', 'Start date'), esc(fmtD(p.eventDate)) + (clashTag(p) ? ' ' + clashPill(p) : '')) : ''}${projMoney(p).count ? kv2('Value', money(projMoney(p).count)) : ''}</div>
     <form data-form="proj.note" class="row note-form"><input type="hidden" name="id" value="${p.id}"><input class="inp grow" name="text" placeholder="Add a note" required maxlength="2000" aria-label="Note" autocomplete="off"><button class="btn primary" value="note">Save note</button></form>
     ${(p.activity || []).length ? `<div class="list note-feed">${p.activity.slice(0, 5).map(a => `<div class="item"><span class="tag">${esc(a.type)}</span><div class="grow">${esc(a.text)}${actConnect(a)}</div><span class="small muted nowrap">${esc(ago(a.ts))}</span></div>`).join('')}</div>` : ''}
     <div class="modal-foot"><button type="button" class="btn primary" data-act="peek.open" data-id="${p.id}">Open</button></div></div>`); };
@@ -885,7 +888,7 @@ ACT['peek.open'] = d => { closeModal(); go('project-' + d.id); };
 ACT['pipe.jump'] = d => { const col = document.querySelector('.kcol[data-stage="' + d.id + '"]'); if (col) col.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' }); };
 function lvValue(k, p, c) {
   if (k === 'value') return p.estValue ? money(p.estValue) : '';
-  if (k === 'date') return p.eventDate ? esc(fmtLong(p.eventDate)) : '';
+  if (k === 'date') return p.eventDate ? esc(fmtLong(p.eventDate)) + (clashTag(p) ? ' ' + clashPill(p) : '') : '';
   if (k === 'venue') return esc([p.venue, p.city].filter(Boolean).join(', '));
   if (k === 'services') { const svc = { photo: 'Photography', video: 'Videography', both: 'Photo + video' }[p.services] || ''; return esc([svc, p.type && p.type !== 'Wedding' ? p.type : ''].filter(Boolean).join(' · ')); }
   if (k === 'package') { const g = pkg(p.packageId); return g ? esc(g.name) + ' (' + money(g.price) + ')' : ''; }

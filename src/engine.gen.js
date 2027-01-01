@@ -1,6 +1,6 @@
 // GENERATED FILE. Do not edit. Change public/js/core.js, engine.js, seed.js or src/ctx-extra.js instead,
 // then run "npm run build" (wrangler does this for you before dev and deploy).
-export const VERSION = "3.39.0";
+export const VERSION = "3.45.0";
 // How this copy was put online (see buildInfo in scripts/build.mjs). Status reads it to say how updates arrive.
 export const BUILD = {"ci":false,"repo":"","branch":"main","auto":true,"early":false,"flow":"# Keeps this copy of Elevate on the newest version. It runs by itself once a day, and you can run it any time:\n# Actions, then \"Update Elevate\", then \"Run workflow\".\n#\n# It replaces the program, never the data. Your clients, projects and settings live in your Cloudflare database.\n# It leaves wrangler.jsonc alone (that file says which database and address are yours) and CUSTOM.md too.\n# If you or Claude changed the code in this copy, turn this off first (Actions, \"Update Elevate\", the \"...\" menu,\n# \"Disable workflow\"): an update replaces changed files with the standard ones.\nname: Update Elevate\non:\n  schedule:\n    - cron: \"23 9 * * *\"\n  workflow_dispatch:\npermissions:\n  contents: write\nenv:\n  ELEVATE_SOURCE: https://github.com/peytonbh716/elevate-studio.git\njobs:\n  update:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n      - name: Get the newest version\n        run: |\n          git clone --depth 1 \"$ELEVATE_SOURCE\" /tmp/elevate-new\n          bash /tmp/elevate-new/scripts/apply-update.sh /tmp/elevate-new .\n","name":"elevate"};
 // The email markup from core.js, on its own, for sendOne in worker.js.
@@ -685,13 +685,13 @@ function createLead(d, opt = {}) {
   };
   if (p.portalToken) setPortalName(p, slugFor(p));
   if (!opt.silent || opt.home) { const hp = homePipe(), f1 = hp && S.settings.stages.find(s => !s.off && s.only === hp.id && s.kind === 'lead' && s.role !== 'lost'); if (f1) { p.pipe = hp.id; p.stage = f1.id; } }
-  if (opt.pipe) pipeStart(p, opt.pipe);   // sent to one pipeline by name (a form's own choice): that wins over where new leads usually start
+  if (opt.pipe) pipeStart(p, opt.pipe); if (opt.stage && stagesOn().some(s => s.id === opt.stage)) { p.stage = opt.stage; if (opt.pipe === '') delete p.pipe; }   // sent to one pipeline by name (a form's own choice): that wins over where new leads usually start
   // Who it belongs to: the person named, or whoever new leads go to (Team, then People). An import names its own owners.
   const own = opt.ownerId !== undefined ? opt.ownerId : !opt.silent ? leadOwnerNext() : ''; if (own) p.ownerId = own;
   S.projects.push(p);
   log(p, 'lead', `New lead via ${opt.via || p.source}`, opt.ts);
   if (!opt.silent && replyCfg().on) p.replyDue = nowISO();   // a first reply is drafted once the rest of what they sent is saved
-  if (!opt.silent) { emit('lead.created', p, { via: opt.via || p.source, ...(opt.form ? { form: opt.form } : {}) }); trigger('lead_created', p); }
+  if (!opt.silent) { emit('lead.created', p, { via: opt.via || p.source, ...(opt.form ? { form: opt.form } : {}), ...(opt.fid ? { fid: opt.fid } : {}) }); trigger('lead_created', p); }
   return p;
 }
 // A lead in a pipeline of its own stays on that pipeline's stages. An automatic move to a stage the pipeline does not use
@@ -836,7 +836,21 @@ function briefing() {
 }
 function conflictsFor(p) {
   if (!p.eventDate) return [];
-  return S.projects.filter(o => o.id !== p.id && o.status === 'active' && o.eventDate === p.eventDate && o.bookedAt && !dateLetGo(o));
+  const l = S.projects.filter(o => o.id !== p.id && o.eventDate === p.eventDate && o.status === 'active' && o.bookedAt && !dateLetGo(o)); return l.length >= clashCfg().many ? l : [];
+}
+/* Two open leads who want the same day. settings.clash: leads (false turns this off) and many (how many events the studio can do in one day,
+   which also decides when a booked day counts as taken). First replies and the workflow test go by booked days only, never by this. */
+const clashCfg = () => { const x = S.settings.clash || {}; return { leads: x.leads !== false, many: Math.min(20, Math.max(1, Math.round(Number(x.many)) || 1)) }; };
+const leadWaits = p => p.status === 'active' && !p.bookedAt && !p.notLead && stage(p.stage).kind === 'lead' && stage(p.stage).role !== 'lost';
+function leadClash(p) {
+  if (!p.eventDate || p.eventDate < today() || !clashCfg().leads || !leadWaits(p)) return [];
+  const l = S.projects.filter(o => o.id !== p.id && o.eventDate === p.eventDate && o.contactId !== p.contactId && leadWaits(o)), booked = clashCfg().many > 1 ? S.projects.filter(o => o.eventDate === p.eventDate && o.status === 'active' && o.bookedAt && !dateLetGo(o)).length : 0;
+  return l.length + 1 + booked > clashCfg().many ? l : [];
+}
+// The tag on a card: who has the day, or who else wants it. Somebody booked comes first.
+function clashTag(p) {
+  if (stage(p.stage).kind !== 'lead') return null; const nm = l => (l.length > 1 ? l.length : projLabel(l[0]).length > 26 ? projLabel(l[0]).slice(0, 25).trim() + '…' : projLabel(l[0])), all = l => l.map(projLabel).join(', '), b = conflictsFor(p); if (b.length) return { text: b.length > 1 ? `Date taken by ${b.length} bookings` : `Date taken by ${nm(b)}`, tone: 'bad', all: all(b) };
+  const l = leadClash(p); return l.length ? { text: l.length > 1 ? `Clashes with ${l.length} leads` : `Clashes with ${nm(l)}`, tone: 'warn', all: all(l) } : null;
 }
 function projMoney(p) {
   const invs = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft');
@@ -1483,12 +1497,17 @@ function applyMapped(form, answers, p, c) {
   });
 }
 function submitForm(fs, answers, opt = {}) {
-  const p = proj(fs.projectId), f = S.forms.find(x => x.id === fs.formId);
+  const p = proj(fs.projectId), f = S.forms.find(x => x.id === fs.formId), walk = cfTalk(f) ? cfWalk(f, answers) : null; answers = walk ? walk.a : cfCalcs(f, answers);
   fs.answers = answers; fs.status = 'submitted'; fs.submittedAt = opt.ts || nowISO();
   applyMapped(f, answers, p, contactOf(p));
-  log(p, 'form', `Questionnaire completed: ${f.name}`, opt.ts);
+  log(p, 'form', `Questionnaire completed: ${f.name}`, opt.ts); if (walk && walk.end) formEnded(p, f, walk.end, fs);
   if (!opt.silent) timelineDraft(p);
   if (!opt.silent) { emit('form.submitted', p, { form: f.name }); trigger('form_submitted', p, { formId: f.id }); }
+}
+// Somebody reached one of the form's own endings: it is written down with their answers, and its tag goes on the person (which can start a workflow).
+function formEnded(p, form, e, fs) {
+  const x = fs || S.formSends.filter(s => s.formId === form.id && s.projectId === p.id).pop(), name = String(e.name || '').trim().slice(0, 60) || 'An ending', tag = String(e.tag || '').trim().slice(0, 40), c = contactOf(p); if (x) { x.end = e.id; x.endName = name; }
+  log(p, 'form', `Ending of "${form.name}": ${name}`); if (!tag || !c) return; c.tags = Array.isArray(c.tags) ? c.tags : []; if (c.tags.some(t => String(t).toLowerCase() === tag.toLowerCase())) return; c.tags.push(tag); trigger('tag_added', p, { tag });
 }
 // The priced answers of a form, as lines with their prices. The amounts come from the form as the studio saved it, never from the page.
 function formQuote(form, a) { const out = []; ((form || {}).fields || []).forEach(fl => { if (!fl.priced) return; const v = String((a || {})[fl.id] || ''); if (!v) return; if (fl.type === 'checkbox') { const n = Number((fl.prices || [])[0]) || 0; if (n) out.push({ desc: fl.label, price: n }); return; } const l = fl.type === 'checks' ? optPicks(v, fl.options) : [v]; (fl.options || []).forEach((o, i) => { const n = Number((fl.prices || [])[i]) || 0; if (n && l.includes(o)) out.push({ desc: `${fl.label}: ${o}`, price: n }); }); }); return out; }
@@ -1521,13 +1540,11 @@ function formExtras(p, form, answers, d) {
 /* ---------- what a form does with a lead after it is sent: its pipeline, and events for Meta ---------- */
 const metaName = v => String(v || '').replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 50);
 const FORM_OPS = [['is', 'is'], ['not', 'is not'], ['has', 'contains'], ['filled', 'is answered'], ['empty', 'is empty']];
+// For a number: a number question, a choice with a number behind it, or a calculated number.
+const FORM_NUMS = [['gt', 'is more than'], ['gte', 'is at least'], ['lt', 'is less than'], ['lte', 'is at most']], formHasNum = fl => !!fl && (['number', 'calc'].includes(fl.type) || (!!fl.num && ['select', 'radio', 'checks', 'checkbox'].includes(fl.type)));
+const opWords = op => (FORM_OPS.concat(FORM_NUMS).find(o => o[0] === (op || 'is')) || [0, 'is'])[1];
 // One rule: every condition must be true (or any one of them, when the rule says so). A rule with no conditions is always true.
-function formRuleHit(rule, form, answers) {
-  const when = (rule.when || []).filter(c => c && c.f), low = v => String(v == null ? '' : v).trim().toLowerCase();
-  const ok = c => { const fl = form.fields.find(x => x.id === c.f); if (!fl) return false; const raw = low((answers || {})[c.f]), list = fl.type === 'checks' ? optPicks(raw, (fl.options || []).map(low)) : [raw], v = low(c.v);
-    return c.op === 'filled' ? !!raw : c.op === 'empty' ? !raw : c.op === 'has' ? !!v && raw.includes(v) : c.op === 'not' ? !list.includes(v) : list.includes(v); };
-  return !when.length || (rule.any ? when.some(ok) : when.every(ok));
-}
+function formRuleHit(rule, form, answers) { return !(rule.when || []).some(c => c && c.f) || cfHit(rule, form, answers); }
 function formAfter(p, form, answers, key) {
   if (!p) return;
   if (form.pipe && !p.pipe) pipeStart(p, form.pipe);   // a new lead is already there (createLead); this is for somebody known who was in no pipeline
@@ -1558,7 +1575,27 @@ const seqFits = (c, s) => s.status === 'on' && !(s.seq || {})[c.id] && (c.trig =
 function formToList(form, answers) {
   const L = form.list || {}; if (form.kind !== 'lead' || !L.mode) return; const a = answers || {}, box = (form.fields || []).find(x => x.listAgree), yes = !!(box && a[box.id]); if (L.mode === 'agree' && !yes) return;
   const d = formLeadData(form, a), mail = d.email || a[((form.fields || []).find(x => x.type === 'email') || {}).id];
-  listJoin({ email: mail, name: d.name, tags: [L.tag || form.name], source: 'Form: ' + form.name, agreed: yes }); autoLog(null, 'Added ' + (d.name || mail || 'someone') + ' to your email list', 'They sent the form "' + form.name + '"');
+  const r = listJoin({ email: mail, name: d.name, tags: [L.tag || form.name], source: 'Form: ' + form.name, agreed: yes }); autoLog(null, 'Added ' + (d.name || mail || 'someone') + ' to your email list', 'They sent the form "' + form.name + '"'); return r;
+}
+/* ---------- a form that only adds people to the email list (form.only === 'list') ----------
+   No lead, no contact and no pipeline card. Workflows need a lead, so they do not run; a sequence that starts with the tag does the emailing. */
+const formListOnly = f => !!f && f.kind === 'lead' && f.only === 'list';
+/* What somebody answered, as [question, answer], for the studio's own emails. Left out: what the email already says (name, email, phone), and anything never shown on the form.
+   Square brackets and stars are taken out of what a stranger typed, so an answer can never turn into a link or a button in the email. */
+const ANSWER_SKIP = ['heading', 'paragraph', 'statement', 'image', 'button', 'divider', 'pagebreak', 'hidden'];
+function formAnswerRows(form, answers, all) {
+  const a = answers || {}, plain = (v, n) => String(v == null ? '' : v).replace(/\[/g, '(').replace(/\]/g, ')').replace(/\*\*+/g, '').trim().slice(0, n);
+  return ((form || {}).fields || []).filter(fl => !ANSWER_SKIP.includes(fl.type) && !fl.listAgree && (all || !['contact.name', 'contact.email', 'contact.phone'].includes(fl.map))).map(fl => [plain(cfSaid(fl.label, form, a), 300).replace(/\s+/g, ' ') || 'Answer', plain(a[fl.id], 2000)]).filter(x => x[1]).slice(0, 60);
+}
+// Somebody sent a list-only form: onto the list, what else they said kept with them, a note for the studio, and the form's own events for Meta.
+function listFormIn(form, answers, web) {
+  const d = formLeadData(form, answers), email = d.email || answers[((form.fields || []).find(x => x.type === 'email') || {}).id] || '', r = formToList(form, answers), s = r && r.sub, said = formAnswerRows(form, answers);
+  form.listN = (Number(form.listN) || 0) + 1; if (s && said.length) s.said = said.slice(0, 20).map(x => [x[0].slice(0, 120), x[1].slice(0, 500)]);
+  emit('list.joined', null, { fid: form.id, form: form.name, name: d.name || '', email, again: !!(r && !r.joined), said });
+  // One event for each person and rule, however often they send it: the id is the person's own.
+  const key = 'l.' + form.id + '.' + (s ? s.id : uid('x')), who = { name: d.name || '', email, phone: d.phone || '', web: web || {} };
+  (form.metaRules || []).slice(0, 10).forEach(r1 => { const name = metaName(r1.event); if (name && formRuleHit(r1, form, answers)) emit('action.meta', null, { name, custom: true, id: key + '.' + r1.id, who }); });
+  return s;
 }
 /* ---------- leads that are not real ---------- */
 const FAKE_MAIL = ['test.com', 'asdf.com', 'none.com', 'noemail.com', 'fake.com', 'mailinator.com', 'guerrillamail.com', '10minutemail.com', 'tempmail.com', 'temp-mail.org', 'yopmail.com', 'trashmail.com', 'sharklasers.com', 'getnada.com', 'throwawaymail.com', 'maildrop.cc', 'dispostable.com'];
@@ -1587,7 +1624,7 @@ function submitLeadForm(form, answers, opt = {}) {
      It is never counted as a new lead, and nothing that welcomes a new lead starts. */
   if (form.known) {
     p = createLead(Object.assign({ source: form.name }, d, { projectName: `${d.name || 'Someone'}: ${form.name}` }), { via: form.name, pipe: form.pipe, silent: true, home: !form.pipe }); p.notLead = true; p.firstResponseAt = p.created; formExtras(p, form, answers, d);
-    S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers }); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), known: true }); return p;
+    S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers }); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), known: true, fid: form.id }); return p;
   }
   // Somebody who is already an open lead, however old, or who booked a call before filling this in: their answers go on that lead.
   // Two different people asking about two different dates from one address (a planner, say) stay two leads. With "one lead per person" off, only a call joins them.
@@ -1597,8 +1634,8 @@ function submitLeadForm(form, answers, opt = {}) {
   }
   if (p) {
     const booked = callAhead(p) && !S.formSends.some(s => s.projectId === p.id); fillLead(p, Object.assign({ viaForm: true }, d)); wakeLead(p, `they sent "${form.name}"`); log(p, 'form', `Answered "${form.name}"`);
-    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form) }); }
-  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, form: formLabel(form), pipe: form.pipe });
+    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), fid: form.id }); }
+  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, form: formLabel(form), pipe: form.pipe, fid: form.id });
   formExtras(p, form, answers, d);
   S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers });
   return p;
@@ -1844,6 +1881,8 @@ function wfTest(t, p, run) {
     if (k === 'place') return inPlace(p, t.v);
     if (k === 'no_place') { const r = placeRead(p); return !!(r.zip || r.st || r.city || (p.place && p.place.lat != null)) || placeWords(p).length > 0; }
     if (k === 'near' || k === 'far') { const mi = milesFromHome(p), n = Number(t.v) || 0; return mi != null && (k === 'near' ? mi <= n : mi > n); }
+    if (k === 'said' && String(t.f || '').endsWith('|__end')) { const x = S.formSends.filter(y => y.projectId === p.id && y.formId === t.f.split('|')[0] && y.submittedAt).pop(); return !!x && !!t.v && (x.end || '') === (t.v === '__none' ? '' : t.v); }
+    if (k === 'said' && t.op && t.op !== 'is') { const [fid, qid] = String(t.f || '').split('|'), f = S.forms.find(y => y.id === fid), x = S.formSends.filter(y => y.projectId === p.id && y.formId === fid && y.answers && (y.submittedAt || y.answers[qid] != null)).pop(); return !!f && !!x && cfHit({ when: [{ f: qid, op: t.op, v: t.v }] }, f, x.answers); }
     if (k === 'said') { const [fid, qid] = String(t.f || '').split('|'), x = S.formSends.filter(y => y.projectId === p.id && y.formId === fid && y.answers && y.answers[qid] != null).pop(), a = x ? String(x.answers[qid]).trim().toLowerCase() : ''; return !!v && !!a && (a === v || a.split(', ').includes(v)); }
     if (k === 'date_within') return !!p.eventDate && p.eventDate >= today() && p.eventDate <= addDays(today(), Math.max(0, Number(t.v) || 0));
     if (k === 'source') return !!v && (String(p.source || '') + ' ' + JSON.stringify(p.tracking || {})).toLowerCase().includes(v);
@@ -1855,7 +1894,7 @@ function wfTest(t, p, run) {
 function wfIf(s, p, run) { const ts = (s.tests || []).filter(t => WF_TESTS[t.k]); if (!ts.length) return true; return s.any ? ts.some(t => wfTest(t, p, run)) : ts.every(t => wfTest(t, p, run)); }
 // A long question named in a few words: its last sentence, cut at a word.
 const shortQ = l => { const s = String(l || '').trim(); if (s.length <= 60) return s; const last = s.split(/(?<=[.!?])\s+/).pop(), t = last.length > 12 ? last : s; return t.length <= 60 ? t : t.slice(0, 58).replace(/\s+\S*$/, '') + '…'; };
-function wfTestText(t) { const d = WF_TESTS[t.k]; if (!d) return ''; if (t.k === 'near') return 'It is within ' + (t.v || 0) + ' miles of home'; if (t.k === 'far') return 'It is more than ' + (t.v || 0) + ' miles from home'; if (t.k === 'place') return 'It is in ' + (t.v || ''); if (t.k === 'said') { const [fid, qid] = String(t.f || '').split('|'), q = ((S.forms.find(f => f.id === fid) || {}).fields || []).find(f => f.id === qid); return '"' + (q ? shortQ(q.label) : 'a question') + '" is ' + (t.v || ''); }
+function wfTestText(t) { const d = WF_TESTS[t.k]; if (!d) return ''; if (t.k === 'near') return 'It is within ' + (t.v || 0) + ' miles of home'; if (t.k === 'far') return 'It is more than ' + (t.v || 0) + ' miles from home'; if (t.k === 'place') return 'It is in ' + (t.v || ''); if (t.k === 'said') { const [fid, qid] = String(t.f || '').split('|'), f0 = S.forms.find(f => f.id === fid) || {}, q = (f0.fields || []).find(f => f.id === qid); if (qid === '__end') return 'The ending they reached is ' + (t.v === '__none' ? 'the usual thank-you' : '"' + (((f0.ends || []).find(e => e.id === t.v) || {}).name || 'an ending') + '"'); return '"' + (q ? shortQ(cfSaid(q.label, f0)) : 'a question') + '" ' + opWords(t.op) + (['filled', 'empty'].includes(t.op) ? '' : ' ' + (t.v || '')); }
   if (d[1] === 'form') return d[0].replace('this form', '"' + ((S.forms.find(f => f.id === t.v) || {}).name || 'a form') + '"');
   return d[0] + (d[1] === 'stage' ? ' ' + stage(t.v).name : d[1] ? ' ' + (t.v == null ? '' : t.v) : ''); }
 // A step inside a path is left out when the client went down the other path (or when the "If" it hangs from was itself left out).
@@ -2853,7 +2892,7 @@ const WORD_SKIP = new Set('about after also anything around because been before 
 const wordsOf = t => [...new Set(String(t || '').toLowerCase().match(/[a-z]{4,}/g) || [])].filter(w => !WORD_SKIP.has(w)).map(w => w.replace(/(ing|ed|es|s)$/, ''));
 // What the lead wrote in their own words: long answers and notes.
 function leadSaid(p) {
-  const out = []; S.formSends.filter(x => x.projectId === p.id && x.answers).forEach(x => { const f = S.forms.find(y => y.id === x.formId); if (f) f.fields.forEach(fl => { const v = x.answers[fl.id]; if (typeof v === 'string' && v.trim() && !['email', 'phone', 'hidden'].includes(fl.type) && !/^contact\./.test(fl.map || '')) out.push([fl.label || '', v.trim()]); }); });
+  const out = []; S.formSends.filter(x => x.projectId === p.id && x.answers).forEach(x => { const f = S.forms.find(y => y.id === x.formId); if (f) f.fields.forEach(fl => { const v = x.answers[fl.id]; if (typeof v === 'string' && v.trim() && !['email', 'phone', 'hidden'].includes(fl.type) && !/^contact\./.test(fl.map || '')) out.push([cfSaid(fl.label, f, x.answers), v.trim()]); }); });
   if (p.notes && !out.some(x => x[1].includes(String(p.notes).trim()))) out.push(['Their message', String(p.notes).trim()]); return out;
 }
 const PRICE_RX = /how much|\bpric|\bcosts?\b|\brates?\b|\bquote\b|packages?\b|\bbudget/i, priceFaq = () => (S.settings.faqs || []).find(f => f && String(f.a || '').trim() && PRICE_RX.test(f.q || '')) || null;
@@ -2929,14 +2968,14 @@ function formLines(j) {
   const walk = (o, d) => { if (!o || typeof o !== 'object' || d > 6) return; if (Array.isArray(o)) { o.slice(0, 80).forEach(x => { if (x && typeof x === 'object' && !Array.isArray(x)) { const l = LAB.find(k => typeof x[k] === 'string' && x[k].trim()), v = VAL.find(k => x[k] != null && k !== l); if (l && v) { let y = x[v]; if (Array.isArray(y) && Array.isArray(x.options)) y = y.map(id => { const op = x.options.find(q => q && q.id === id); return op ? op.text || op.label : id; }); return add(x[l], y); } } walk(x, d + 1); }); return; }
     Object.keys(o).slice(0, 80).forEach(k => { const x = o[k]; if (x && typeof x === 'object' && !Array.isArray(x)) { const l = LAB.slice(0, 5).find(q => typeof x[q] === 'string'), v = VAL.find(q => x[q] != null); if (l && v) return add(x[l], x[v]); } walk(x, d + 1); }); };
   if (!pairs.length) walk(j, 0);
-  const SKIP = /(^|\s)(ids?|uuid|token|nonce|hash|ip|agent|referr?er|re ?captcha|captcha|honeypot|consent|utm|gclid|fbclid)(\s|$)|^(locale|language|created( at| date)?|updated( at)?|submitted( at)?|timestamp|time|url|link|slug|status|type|event|event type|version|form|form name|page( url| title)?|action|post|source|site|metasite|instance|revision|signature|subscription|domain|ok)$/i;
-  const flat = (o, d, name) => { if (!o || typeof o !== 'object' || d > 5) return; Object.keys(o).slice(0, 80).forEach(k => { const x = o[k], n = k.replace(/^(field|fields|form_fields|form|data|your)[:._\-\[]+/i, '').replace(/[\]\[]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-.:]+/g, ' ').replace(/\s[0-9a-f]{4,8}$/i, '').trim(); if (x && typeof x === 'object' && !Array.isArray(x)) { if (x.first || x.last) add(n || 'name', x); else flat(x, d + 1, n); return; } if (/^\d+$/.test(n) || !n || SKIP.test(n)) return; const v = val(x); if (v && !/^https?:\/\/\S+$/.test(v) && !/^[0-9a-f-]{24,}$/i.test(v)) add(n === 'value' ? name : n, v); }); };
+  const SKIP = /(^|\s)(ids?|uuid|token|nonce|hash|ip|agent|referr?er|re ?captcha|captcha|honeypot|consent|utm|gclid|fbclid)(\s|$)|^(locale|language|created( at| date| time)?|is organic|updated( at)?|submitted( at)?|timestamp|time|url|link|slug|status|type|event|event type|version|form|form name|page( url| title)?|action|post|source|site|metasite|instance|revision|signature|subscription|domain|ok)$/i;
+  const flat = (o, d, name) => { if (!o || typeof o !== 'object' || d > 5) return; Object.keys(o).slice(0, 80).forEach(k => { if (/^form[ _-]?(name|title|id)$/i.test(k)) return; const x = o[k], n = k.replace(/^(field|fields|form_fields|form|data|your)[:._\-\[]+/i, '').replace(/[\]\[]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-.:]+/g, ' ').replace(/\s[0-9a-f]{4,8}$/i, '').trim(); if (x && typeof x === 'object' && !Array.isArray(x)) { if (x.first || x.last) add(n || 'name', x); else flat(x, d + 1, n); return; } if (/^\d+$/.test(n) || !n || SKIP.test(n)) return; const v = val(x); if (v && !/^https?:\/\/\S+$/.test(v) && !/^[0-9a-f-]{24,}$/i.test(v)) add(n === 'value' ? name : n, v); }); };
   if (!pairs.some(x => /mail|phone/i.test(x[0]) || /@/.test(x[1]))) flat(j, 0, '');
   return pairs.map(x => x[0] + ': ' + x[1]).join('\n');
 }
 /* Which ad someone came from, out of a form the studio already had. The names are written many ways (utm_source, utmSource, "UTM Source",
    field:utm_source), and some tools only send the address of the page with everything in it. Same names as our own forms keep (CF_TRACKING). */
-const trackKey = k => { k = String(k || '').trim().replace(/^(?:field|fields|form_fields|form|data)[:._\-\[]+/i, '').replace(/[\[\]]/g, '').replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().replace(/[\s.\-]+/g, '_'); const u = /^utm_?(source|medium|campaign|content|term)(?:_[0-9a-f]{4,8})?$/.exec(k); return u ? 'utm_' + u[1] : /^(fbclid|gclid|msclkid|ttclid|page_url|referrer)$/.test(k) ? k : ''; };
+const trackKey = k => { k = String(k || '').trim().replace(/^(?:field|fields|form_fields|form|data)[:._\-\[]+/i, '').replace(/[\[\]]/g, '').replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().replace(/[\s.\-]+/g, '_'); const u = /^utm_?(source|medium|campaign|content|term)(?:_[0-9a-f]{4,8})?$/.exec(k); return u ? 'utm_' + u[1] : { campaign_name: 'utm_campaign', adset_name: 'utm_term', ad_name: 'utm_content' }[k] ? { campaign_name: 'utm_campaign', adset_name: 'utm_term', ad_name: 'utm_content' }[k] : /^(fbclid|gclid|msclkid|ttclid|page_url|referrer)$/.test(k) ? k : ''; };
 function formTrack(j, text) {
   const out = {}, urls = [], put = (k, v) => { if ((k = trackKey(k)) && !out[k] && v != null && typeof v !== 'object' && String(v).trim() && !/^(null|undefined|none|\{\{.*\}\})$/i.test(String(v).trim())) out[k] = String(v).trim().slice(0, 500); };
   const walk = (o, d) => { if (!o || d > 6) return; if (typeof o === 'string') { if (/^https?:\/\/\S+\?\S+$/.test(o)) urls.push(o); return; } if (typeof o !== 'object') return; if (Array.isArray(o)) return o.slice(0, 80).forEach(x => walk(x, d + 1));
@@ -3309,6 +3348,93 @@ function addSampleClients() {
 }
 
 /* ===== src/ctx-extra.js ===== */
+/* form-logic:start
+   Everything that decides which question comes next, what a form works out, and where it ends. scripts/build.mjs copies this part into the
+   server too, so the page and the server can never disagree. It uses only optPicks (core.js has the same one) and nothing of the page. */
+const CF_LAYOUT = ['heading', 'paragraph', 'statement', 'image', 'button', 'divider', 'pagebreak', 'calc'];           // shown, never answered
+/* Pages and logic. A "New page" field splits a form into pages. A choice question can carry rules: if the answer is X,
+   end the form there (nothing is sent) or jump ahead to a page. The server walks the same path (formPath in ctx-extra.js). */
+function cfPages(form) { const pages = [[]]; (form.fields || []).forEach(fl => { if (fl.type === 'pagebreak') pages.push([]); else if (fl.type !== 'calc') pages[pages.length - 1].push(fl); }); return pages; }
+function cfNext(form, a, i) {
+  const pages = cfPages(form); for (const fl of pages[i] || []) for (const r of fl.logic || []) { const v = String((a || {})[fl.id] || ''); if (!r || !r.is || !(fl.type === 'checks' ? optPicks(v, fl.options).includes(r.is) : v === r.is)) continue; if (r.then === 'end' || r.then === 'endurl') return 'end'; const to = Number(r.then) - 1; if (to > i && to < pages.length) return to; }
+  if (cfEndRule(form, a, i)) return 'end';
+  for (const r of form.rules || []) { if (!r || r.then !== 'page') continue; const to = Number(r.to) - 1; if (to > i && to < pages.length && cfHome(r, form) === i && cfHit(r, form, a)) return to; }
+  return i + 1;
+}
+// The page a "skip ahead" rule belongs to: the last page any of its questions is on. It is checked as people leave that page.
+function cfHome(rule, form) { const pages = cfPages(form); let h = -1; const look = (id, deep) => { const fl = id && (form.fields || []).find(x => x.id === id); if (!fl || deep > 20) return; if (fl.type === 'calc') return ((fl.calc || {}).parts || []).forEach(x => x && x.k !== 'n' && look(x.f, deep + 1)); h = Math.max(h, fl.type === 'hidden' ? 0 : pages.findIndex(pg => pg.includes(fl))); }; (rule.when || []).forEach(c => c && look(c.f, 0)); return h; }
+// Does a rule's set of conditions match these answers? The same test the server runs (formRuleHit in engine.js).
+function cfHit(rule, form, a, asked) {
+  const when = (rule.when || []).filter(c => c && c.f), low = v => String(v == null ? '' : v).trim().toLowerCase();
+  const ok = c => { const fl = (form.fields || []).find(x => x.id === c.f); if (!fl || (asked && c.op === 'not' && !asked(fl))) return false; if (CF_NUM_OPS.includes(c.op) || (fl.type === 'calc' && ['is', 'not', undefined].includes(c.op))) { const n = cfNum(fl, (a || {})[c.f]), m = cfParse(c.v); return n == null || m == null ? false : { gt: n > m, gte: n >= m, lt: n < m, lte: n <= m, not: n !== m }[c.op] ?? n === m; } const raw = low((a || {})[c.f]), list = fl.type === 'checks' ? optPicks(raw, (fl.options || []).map(low)) : [raw], v = low(c.v); return c.op === 'filled' ? !!raw : c.op === 'empty' ? !raw : c.op === 'has' ? !!v && raw.includes(v) : c.op === 'not' ? !list.includes(v) : list.includes(v); };
+  return !!when.length && (rule.any ? when.some(ok) : when.every(ok));
+}
+// A rule on several answers that ends the form. It is only looked at once every question it reads has been shown (page i or earlier).
+function cfEndRule(form, a, i) { const seen = {}; cfPages(form).slice(0, i + 1).forEach(pg => pg.forEach(fl => { seen[fl.id] = 1; })); (form.fields || []).forEach(fl => { if (fl.type === 'hidden') seen[fl.id] = 1; }); (form.fields || []).forEach(fl => { if (fl.type === 'calc' && ((fl.calc || {}).parts || []).every(x => x && (x.k === 'n' || seen[x.f]))) seen[fl.id] = 1; }); return (form.rules || []).find(r => r && r.then === 'end' && (r.when || []).filter(c => c && c.f).every(c => seen[c.f]) && cfHit(r, form, a)) || null; }
+function cfPath(form, a) { const pages = cfPages(form), seen = []; let i = 0; while (i < pages.length) { seen.push(i); const n = cfNext(form, a, i); if (n === 'end') return { pages: seen, ended: true }; i = n; } return { pages: seen, ended: false }; }
+function cfSteps(form) { return cfPages(form).map(pg => { const out = []; let cur = []; pg.forEach(fl => { cur.push(fl); if (fl.type === 'statement' || (!CF_LAYOUT.includes(fl.type) && fl.type !== 'hidden')) { out.push(cur); cur = []; } }); if (cur.length) { if (out.length) out[out.length - 1].push(...cur); else out.push(cur); } return out.length ? out : [[]]; }); }
+const CF_NUM_OPS = ['gt', 'gte', 'lt', 'lte'];
+// A number out of words: "$1,250.50" is 1250.5. Nothing in it, no number.
+function cfParse(v) { if (typeof v === 'number') return isFinite(v) ? v : null; const m = /-?\d[\d,]*(?:\.\d+)?|-?\.\d+/.exec(String(v == null ? '' : v).replace(/(-)\s*[^\d\s.,-]+\s*(?=\d)/, '$1')); if (!m) return null; const n = Number(m[0].replace(/,/g, '')); return isFinite(n) ? n : null; }
+/* The number behind an answer: what was typed in a number question, the hidden number of a choice (fl.num, fl.vals in the order of the choices; several
+   picks are added up), or a calculated number. null when there is none. */
+function cfNum(fl, v) {
+  if (!fl || v == null || v === '') return null; if (!['select', 'radio', 'checks', 'checkbox'].includes(fl.type)) return ['number', 'calc', 'hidden'].includes(fl.type) ? cfParse(v) : null;
+  if (!fl.num) return null; const val = i => { const x = (fl.vals || [])[i]; return x === '' || x == null || !isFinite(Number(x)) ? null : Number(x); }; if (fl.type === 'checkbox') return val(0);
+  const l = (fl.type === 'checks' ? optPicks(v, fl.options) : [String(v)]).map(o => val((fl.options || []).indexOf(o))).filter(n => n != null); return l.length ? l.reduce((a, b) => a + b, 0) : null;
+}
+/* Calculated numbers: fields of type "calc" that nobody is asked. fl.calc.parts is worked out from left to right: [{ k: 'f', f }, { op: '-', k: 'f', f }, { op: '*', k: 'n', n }].
+   A part may be a question or a calculated number made earlier. One without all its answers has no value, unless fl.calc.zero counts a blank as 0. */
+function cfCalcText(fl, n, form) { const r = Math.round(n * 100) / 100 || 0, d = r % 1 ? 2 : 0, t = Math.abs(r).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: 2 }); if (fl.fmt === 'num') return (r < 0 ? '-' : '') + t; return (r < 0 ? '-' : '') + ((form && form.cur) || (typeof moneySign === 'function' && typeof S === 'object' && S && S.settings ? moneySign() : '$')) + t; }
+function cfCalcs(form, a) {
+  const l = (form.fields || []).filter(fl => fl.type === 'calc'); if (!l.length) return a; const out = Object.assign({}, a), val = {}; l.forEach(fl => delete out[fl.id]);
+  l.forEach(fl => { const c = fl.calc || {}, parts = (c.parts || []).filter(x => x && (x.k === 'n' || x.f)); if (!parts.length) return; let n = null, ok = true;
+    parts.forEach((x, i) => { if (!ok) return; let v; if (x.k === 'n') v = cfParse(x.n); else { const q = form.fields.find(y => y.id === x.f); v = !q ? null : q.type === 'calc' ? (q.id in val ? val[q.id] : null) : cfNum(q, out[x.f]); } if (v == null) { if (!c.zero) { ok = false; return; } v = 0; }
+      if (!i) n = v; else if (x.op === '-') n -= v; else if (x.op === '*') n *= v; else if (x.op === '/') { if (!v) ok = false; else n /= v; } else n += v; });
+    if (!ok || n == null || !isFinite(n)) return; val[fl.id] = n; out[fl.id] = cfCalcText(fl, n, form); });
+  return out;
+}
+/* An earlier answer inside a later question: {{question id}}, {{question id:first}} for the first word of a name, and {{question id|words}} for what to say
+   when there is no answer. Web addresses and link marks are taken out of an answer, so nothing somebody types can become a link. */
+const CF_TOK = /\{\{\s*([\w-]{1,60})(:first)?\s*(?:\|([^{}]*))?\}\}/g, cfHasTok = t => typeof t === 'string' && t.includes('{{');
+function cfFill(text, form, a) {
+  if (!cfHasTok(text)) return text; let gap = false;
+  const out = text.replace(CF_TOK, (m, id, first, other) => { const fl = (form.fields || []).find(x => x.id === id); let v = fl ? String((a || {})[id] == null ? '' : a[id]).replace(/https?:\/\//gi, '').replace(/[[\]{}]/g, '').trim() : ''; if (first) v = v.split(/\s+/)[0]; v = v.slice(0, 200) || String(other || '').trim(); if (!v) gap = true; return v; });
+  return gap ? out.replace(/ +([,.!?;:])/g, '$1').replace(/^[\s,]+/, '').replace(/ {2,}/g, ' ') : out;
+}
+/* Conversational logic, for forms that ask one question at a time. form.branches: { any, when: [conditions], then: 'show' | 'skip' | 'jump' | 'end', q, end }.
+   form.ends: the endings { id, name, title, body, go: 'msg' | 'url' | 'cal', url, tag }. A form with neither walks exactly as it always did.
+   cfWalk follows the answers from the top every time. Only questions on the way count, so an answer somebody gave before they went back and changed their
+   path is never used or sent. A question that was never asked is not "is not X". seen: the steps shown. end: the ending reached. gone: an older "end the form, nothing is sent" rule. */
+const cfTalk = form => !!form && form.flow === 'steps' && ((form.branches || []).length > 0 || (form.ends || []).length > 0);
+const cfGroups = form => cfSteps(form).flatMap((sts, pg) => sts.map((g, st) => ({ pg, st, g })));
+function cfWhere(form, G) {   // which step a question is on; a calculated number is as far along as the last question in it
+  const at = {}; (G || cfGroups(form)).forEach((x, n) => x.g.forEach(fl => { at[fl.id] = n; })); const of = (id, deep) => { const fl = (form.fields || []).find(x => x.id === id); if (!fl || deep > 20) return -1; if (fl.type === 'hidden') return 0; if (fl.type !== 'calc') return at[id] == null ? -1 : at[id]; return Math.max(-1, ...((fl.calc || {}).parts || []).filter(x => x && x.k !== 'n').map(x => of(x.f, (deep || 0) + 1))); }; return id => of(id, 0);
+}
+const cfAfter = (r, where) => Math.max(-1, ...(r.when || []).filter(c => c && c.f).map(c => where(c.f)));
+function cfWalk(form, raw) {
+  const G = cfGroups(form), where = cfWhere(form, G), b = {}, seen = [], ends = form.ends || [], hits = [], got = {}; let end = null, gone = false, i = 0, hold = 0; const has = v => v != null && v !== '';
+  (form.fields || []).forEach(fl => { if (fl.type === 'hidden' && has((raw || {})[fl.id])) b[fl.id] = raw[fl.id]; });
+  const B = (form.branches || []).filter(r => r && (r.when || []).some(c => c && c.f) && (r.then === 'end' ? ends.some(e => e.id === r.end) : !!r.q)), now = () => cfCalcs(form, b), asked = fl => fl.type === 'hidden' || fl.type === 'calc' || !!got[fl.id], hit = r => cfHit(r, form, now(), asked);
+  while (i < G.length) {
+    // Jumped over: not asked, but a rule that ends here still counts.
+    if (i < hold) { const r = B.find(x => x.then === 'end' && cfAfter(x, where) === i && hit(x)); if (r) { hits.push(r.id); end = ends.find(e => e.id === r.end); break; } i++; continue; }
+    const ids = G[i].g.map(fl => fl.id), mine = k => B.filter(r => r.then === k && ids.includes(r.q)), show = mine('show'), yes = show.find(hit), off = mine('skip').find(hit);
+    if (!off && (!show.length || yes)) { seen.push(i); ids.forEach(id => { got[id] = 1; if (has((raw || {})[id])) b[id] = raw[id]; }); if (yes) hits.push(yes.id); } else if (off) hits.push(off.id);
+    const r = B.find(x => (x.then === 'end' || (x.then === 'jump' && where(x.q) > i)) && cfAfter(x, where) === i && hit(x));
+    if (r) { hits.push(r.id); if (r.then === 'end') { end = ends.find(e => e.id === r.end); break; } hold = where(r.q); i++; continue; }
+    if (i === G.length - 1 || G[i + 1].pg !== G[i].pg) { const n = cfNext(form, now(), G[i].pg); if (n === 'end') { gone = true; break; } const to = G.findIndex(x => x.pg >= n); if (to < 0) break; hold = to; i++; continue; }
+    i++;
+  }
+  return { G, seen, a: now(), end, gone, hits };
+}
+// The answers that count, with every calculated number worked out.
+const cfAnswers = (form, a) => cfTalk(form) ? cfWalk(form, a).a : cfCalcs(form, a);
+// A question's words for the owner: what this person saw (with their answers), or the name of what goes in each gap.
+const cfSaid = (t, form, a) => a ? cfFill(String(t || ''), form, a) : String(t || '').replace(CF_TOK, (m, id, first) => { const fl = ((form || {}).fields || []).find(x => x.id === id); return '[' + (fl ? (first ? 'first word of ' : '') + String(fl.label || fl.param || 'an answer').replace(CF_TOK, '…').slice(0, 30) : 'an answer') + ']'; });
+// Was this question on the way these answers took? (A calculated number: was there enough to work it out.)
+const cfAsked = (form, a, fl) => { if (fl.type === 'calc') return (a || {})[fl.id] != null; const w = cfWalk(form, a); return w.seen.some(i => w.G[i].g.includes(fl)); };
+/* form-logic:end */
 'use strict';
 /* Runs inside the same sandbox as the shared app logic (core.js, engine.js, seed.js).
    Everything a visitor without a login can see or do is defined here, so the rules live in one place. */
@@ -3447,19 +3573,20 @@ function calendlyEvent(ev) {
 }
 
 function formByToken(token) { return token && S.forms.find(f => f.kind === 'lead' && f.token === token) || null; }
-const FORM_LAYOUT = ['heading', 'paragraph', 'statement', 'image', 'button', 'divider', 'pagebreak'];   // shown on a form, never answered
+const FORM_LAYOUT = ['heading', 'paragraph', 'statement', 'image', 'button', 'divider', 'pagebreak', 'calc'];   // shown on a form, never answered (a calculated number is worked out here, never taken from the page)
 // Which pages of a form these answers lead through, and whether a rule ended it early. The same walk as cfPath in forms.js.
 function formPath(form, a) {
-  const pages = [[]]; form.fields.forEach(fl => { if (fl.type === 'pagebreak') pages.push([]); else pages[pages.length - 1].push(fl); });
+  if (cfTalk(form)) { const w = cfWalk(form, a); return { fields: w.seen.flatMap(i => w.G[i].g), ended: w.gone }; }   // conversational logic: the same walk as the page (form-logic in forms.js)
+  const pages = [[]]; form.fields.forEach(fl => { if (fl.type === 'calc') return; if (fl.type === 'pagebreak') pages.push([]); else pages[pages.length - 1].push(fl); });
   const seen = []; let i = 0; while (i < pages.length) { seen.push(i); let next = i + 1;
     scan: for (const fl of pages[i]) for (const r of fl.logic || []) { const v = String((a || {})[fl.id] || ''); if (!r || !r.is || !(fl.type === 'checks' ? optPicks(v, fl.options).includes(r.is) : v === r.is)) continue; if (r.then === 'end' || r.then === 'endurl') return { fields: seen.flatMap(k => pages[k]), ended: true }; const to = Number(r.then) - 1; if (to > i && to < pages.length) { next = to; break scan; } }
     // A rule on several answers that skips ahead. It belongs to the last page any of its questions is on (cfHome in forms.js).
-    if (next === i + 1) for (const r of form.rules || []) { if (!r || r.then !== 'page') continue; const to = Number(r.to) - 1; if (!(to > i && to < pages.length)) continue; let h = -1; (r.when || []).forEach(c => { const fl = c && c.f && form.fields.find(x => x.id === c.f); if (!fl) return; h = Math.max(h, fl.type === 'hidden' ? 0 : pages.findIndex(pg => pg.includes(fl))); }); if (h === i && formRuleHit(r, form, a)) { next = to; break; } }
+    if (next === i + 1) for (const r of form.rules || []) { if (!r || r.then !== 'page') continue; const to = Number(r.to) - 1; if (!(to > i && to < pages.length)) continue; if (cfHome(r, form) === i && formRuleHit(r, form, a)) { next = to; break; } }
     i = next; }
   return { fields: seen.flatMap(k => pages[k]), ended: false };
 }
 // A rule that looks at several answers and ends the form: checked here as well as on the page, so nothing it should stop is ever saved.
-function formEndRule(form, a) { return (form.rules || []).find(r => r && r.then === 'end' && (r.when || []).some(c => c && c.f) && formRuleHit(r, form, a)) || null; }
+function formEndRule(form, a) { if (cfTalk(form)) return null; return (form.rules || []).find(r => r && r.then === 'end' && (r.when || []).some(c => c && c.f) && formRuleHit(r, form, a)) || null; }
 // Where someone goes after sending the form: the first rule on several answers that matches, then a question's own rule, then the form's page.
 function formGoesTo(form, a) {
   const ok = u => /^https:\/\//i.test(u || ''), combo = (form.rules || []).find(r => r && r.then === 'url' && ok(r.url) && (r.when || []).some(c => c && c.f) && formRuleHit(r, form, a)); if (combo) return combo.url;
@@ -3487,7 +3614,7 @@ function cleanAnswers(form, raw) {
   });
   return a;
 }
-function missingRequired(form, a, files) { const path = formPath(form, a); return (path.ended ? [] : path.fields).filter(fl => fl.required && !FORM_LAYOUT.includes(fl.type) && fl.type !== 'hidden' && (fl.type !== 'file' || files) && !a[fl.id]).map(fl => fl.label); }
+function missingRequired(form, a, files) { const path = formPath(form, a); return (path.ended ? [] : path.fields).filter(fl => fl.required && !FORM_LAYOUT.includes(fl.type) && fl.type !== 'hidden' && (fl.type !== 'file' || files) && !a[fl.id]).map(fl => cfSaid(fl.label, form, a)); }
 // May this portal link add a file to this question right now? Only while the questionnaire is open and really asks for one.
 function fileAsk(a) { const p = projectByToken(a.t), fs = p && S.formSends.find(x => x.id === a.send && x.projectId === p.id && x.status === 'sent'), f = fs && S.forms.find(x => x.id === fs.formId); const q0 = f && f.fields.find(x => x.id === a.field && x.type === 'file'); return q0 ? { id: p.id, max: Number(q0.maxMB) > 0 ? Number(q0.maxMB) * 1e6 : 0 } : null; }
 // Is this question on this public form asking for a file, and how big may one be (0 is no limit)?
@@ -3618,7 +3745,11 @@ function galleryProof(d) {
 }
 /* A form's calendar step, or null. Only a calendly.com link or one of this studio's own open event types is ever sent out. */
 function formBooking(f) {
-  const b = f.booking || {}; if (!['after', 'gate', 'middle'].includes(b.when)) return null;
+  return formCalendar(f, f.booking || {});
+}
+// A calendar of the form's own, or the one that belongs to one of its endings (form.ends, go "cal").
+function formCalendar(f, b) {
+  if (!['after', 'gate', 'middle'].includes(b.when)) return null;
   const nameId = (f.fields.find(x => x.map === 'contact.name') || {}).id || '', emailId = (f.fields.find(x => x.map === 'contact.email') || f.fields.find(x => x.type === 'email') || {}).id || '';
   if (b.with === 'elevate') { const t = S.settings.sessionTypes.find(x => x.id === b.typeId && !x.off); return t && typeof STUDIO_SLUG === 'string' ? { when: b.when, show: b.show === 'over' ? 'over' : '', with: 'elevate', slug: STUDIO_SLUG, type: t.slug || '', nameId, emailId } : null; }
   const url = calLinkOk(b.url) ? b.url : calBooking(); return url ? { when: b.when, show: b.show === 'over' ? 'over' : '', with: 'calendly', url, nameId, emailId } : null;
@@ -3633,10 +3764,17 @@ function pubTags() {
 }
 // How a form looks to the public: the studio's brand when forms follow it, then the form's own choices.
 const formStyleNow = f => { const st = brandForm(); Object.keys(f.style || {}).forEach(k => { if (f.style[k] !== '' && f.style[k] != null) st[k] = f.style[k]; }); return st; };
+/* Conversational logic and endings, as the page needs them. The names the owner gave them, and the tags, stay here. */
+const condView = c => ({ f: str(c.f, 60), op: str(c.op, 10), v: str(c.v, 200) });
+function formTalkView(f) {
+  if (!cfTalk(f)) return {}; const cals = {};
+  const ends = (f.ends || []).slice(0, 20).map(e => { if (e.go === 'cal') { const c = formCalendar(f, Object.assign({}, e.cal || {}, { when: 'after' })); if (c) cals[e.id] = c; } return { id: str(e.id, 60), title: str(e.title, 300), body: str(e.body, 3000), go: e.go === 'url' && /^https:\/\//i.test(e.url || '') ? 'url' : e.go === 'cal' && cals[e.id] ? 'cal' : 'msg', url: e.go === 'url' && /^https:\/\//i.test(e.url || '') ? str(e.url, 500) : '' }; });
+  return { ends, cals, branches: (f.branches || []).slice(0, 60).map(r => ({ id: str(r.id, 60), any: !!r.any, then: str(r.then, 5), q: str(r.q, 60), end: str(r.end, 60), when: (r.when || []).slice(0, 8).map(condView) })) };
+}
 function publicFormView(token) {
   const f = formByToken(token); if (!f) return null; const fst = formStyleNow(f);
-  return { lookup: (f.spam || {}).check === false ? '' : ((f.fields.find(fl => fl.map === 'contact.phone') || {}).id || ''), studio: S.settings.studio.name, tags: pubTags(), look: clientLook(), form: { id: f.id, kind: f.kind, name: f.name, intro: f.intro || '', thanks: f.thanks || '', thanksBody: f.thanksBody || '', redirect: /^https?:\/\//i.test(f.redirect || '') ? f.redirect : '', early: !!f.early, partAt: f.early ? str(f.partAt, 60) : '', pickDate: !!f.pickDate, flow: f.flow === 'steps' ? 'steps' : '', booking: formBooking(f), style: fst, fonts: myFonts().filter(m => Object.keys(fst).some(k => /font$/i.test(k) && fst[k] === m.name)), css: str(f.css, 20000), code: str(f.code, 20000),
-    cur: moneySign(), showPrices: f.showPrices !== false, fields: f.fields.map(fl => ({ maxMB: Number(fl.maxMB) || 0, priced: !!fl.priced && f.showPrices !== false, prices: fl.priced && f.showPrices !== false ? (fl.prices || []).slice(0, 100).map(n => Number(n) || 0) : [], id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', optStyle: str(fl.optStyle, 10), optCols: Number(fl.optCols) || 0, btn: str(fl.btn, 40), text: fl.text || '', day: fl.type === 'date' && fl.map === 'project.eventDate', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
+  return { lookup: (f.spam || {}).check === false ? '' : ((f.fields.find(fl => fl.map === 'contact.phone') || {}).id || ''), studio: S.settings.studio.name, tags: formListOnly(f) ? Object.assign(pubTags() || {}, { metaLead: false }) : pubTags(), look: clientLook(), form: { id: f.id, kind: f.kind, name: f.name, intro: f.intro || '', thanks: f.thanks || '', thanksBody: f.thanksBody || '', redirect: /^https?:\/\//i.test(f.redirect || '') ? f.redirect : '', early: !!f.early, partAt: f.early ? str(f.partAt, 60) : '', pickDate: !!f.pickDate, flow: f.flow === 'steps' ? 'steps' : '', booking: formBooking(f), style: fst, ...formTalkView(f), fonts: myFonts().filter(m => Object.keys(fst).some(k => /font$/i.test(k) && fst[k] === m.name)), css: str(f.css, 20000), code: str(f.code, 20000),
+    cur: moneySign(), showPrices: f.showPrices !== false, fields: f.fields.map(fl => fl.type === 'calc' ? { id: fl.id, type: 'calc', label: '', fmt: fl.fmt === 'num' ? 'num' : '', options: [], logic: [], calc: { zero: !!(fl.calc || {}).zero, parts: ((fl.calc || {}).parts || []).slice(0, 12).map(x => ({ op: str(x.op, 1), k: x.k === 'n' ? 'n' : 'f', f: str(x.f, 60), n: x.k === 'n' ? Number(x.n) || 0 : 0 })) } } : ({ ...(fl.num ? { num: true, vals: (fl.vals || []).slice(0, 100).map(n => n === '' || n == null || !isFinite(Number(n)) ? '' : Number(n)) } : {}), maxMB: Number(fl.maxMB) || 0, priced: !!fl.priced && f.showPrices !== false, prices: fl.priced && f.showPrices !== false ? (fl.prices || []).slice(0, 100).map(n => Number(n) || 0) : [], id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', optStyle: str(fl.optStyle, 10), optCols: Number(fl.optCols) || 0, btn: str(fl.btn, 40), text: fl.text || '', day: fl.type === 'date' && fl.map === 'project.eventDate', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
     // Rules that end the form go to the page so it can stop before anything is sent. Rules that only choose where to go afterwards stay here.
     rules: (f.rules || []).filter(r => r && (r.then === 'end' || r.then === 'page')).slice(0, 20).map(r => ({ then: r.then, to: r.then === 'page' ? Number(r.to) || 0 : 0, any: !!r.any, when: (r.when || []).slice(0, 8).map(c => ({ f: str(c.f, 60), op: str(c.op, 10), v: str(c.v, 200) })), msg: str(r.msg, 600), url: /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) } };
 }
@@ -3703,7 +3841,7 @@ function portalOp(token, op, meta, cfg) {
   if (op.op === 'form') {
     const fs = mine(S.formSends, op.id); if (!fs) return 'This questionnaire is not available.'; if (fs.status !== 'sent') return '';
     const f = S.forms.find(x => x.id === fs.formId); if (!f) return 'This questionnaire is not available.';
-    const a = cleanAnswers(f, op.answers); if (formPath(f, a).ended) return 'This form ended early for these answers, so nothing was sent.';
+    const a = cfAnswers(f, cleanAnswers(f, op.answers)); if (formPath(f, a).ended) return 'This form ended early for these answers, so nothing was sent.';
     const miss = missingRequired(f, a, true); if (miss.length) return 'Please answer: ' + miss.join(', ');
     submitForm(fs, a); return '';
   }
@@ -3821,9 +3959,12 @@ function bookChange(d) {
 }
 function publicFormSubmit(token, raw, x) {
   const f = formByToken(token); if (!f) return { error: 'This form is no longer active.' };
-  const a = cleanAnswers(f, raw), o = x || {}, bk = formBooking(f), fl0 = o.files || []; f.fields.forEach(y => { if (y.type !== 'file') return; delete a[y.id]; const l = fl0.filter(z => z.field === y.id); if (l.length) a[y.id] = str(l.map(z => z.name).join(' | '), 5000); });   // only files that really arrived count as an answer
+  const clean = cleanAnswers(f, raw), o = x || {}, bk = formBooking(f), fl0 = o.files || []; f.fields.forEach(y => { if (y.type !== 'file') return; delete clean[y.id]; const l = fl0.filter(z => z.field === y.id); if (l.length) clean[y.id] = str(l.map(z => z.name).join(' | '), 5000); });   // only files that really arrived count as an answer
+  // Only the questions on this person's own way through count, and every calculated number is worked out again here.
+  const walk = cfTalk(f) ? cfWalk(f, clean) : null, a = walk ? walk.a : cfCalcs(f, clean);
   if (o.bot) { f.blocked = (Number(f.blocked) || 0) + 1; return { thanks: f.thanks, redirect: '' }; }   // a bot is thanked and nothing is kept
   // Someone whose details were already saved (form.early): the answers they have given since are added to that lead, also when a rule ended the form.
+  if (o.part && formListOnly(f)) return { resume: '' };   // nothing is kept until a list-only form is sent
   if (o.part && o.resume) {
     if (!f.early) return { resume: '' };
     const at = S.formSends.find(s => s.formId === f.id && s.early && s.part && s.resume === o.resume && Date.now() - new Date(s.sentAt).getTime() < 864e5), p = at && proj(at.projectId); if (!p) return { resume: '' };
@@ -3852,7 +3993,7 @@ function publicFormSubmit(token, raw, x) {
   if (o.part) {   // "calendar after the first page": the first page is saved when the time is booked, and the rest is added to it
     if (!bk || bk.when !== 'middle') return { error: 'That did not work. Try again.' };
     const first = []; for (const fl of f.fields) { if (fl.type === 'pagebreak') break; first.push(fl); }
-    const need = first.filter(fl => fl.required && !FORM_LAYOUT.includes(fl.type) && fl.type !== 'hidden' && !a[fl.id]).map(fl => fl.label); if (need.length) return { error: 'Please answer: ' + need.join(', ') };
+    const need = first.filter(fl => fl.required && !FORM_LAYOUT.includes(fl.type) && fl.type !== 'hidden' && !a[fl.id] && (!walk || walk.seen.some(i => walk.G[i].g.includes(fl)))).map(fl => cfSaid(fl.label, f, a)); if (need.length) return { error: 'Please answer: ' + need.join(', ') };
     const fake1 = fakeLead(); if (fake1) return { error: fake1 };
     const keep = {}; first.forEach(fl => { if (a[fl.id] != null) keep[fl.id] = a[fl.id]; }); f.fields.forEach(fl => { if (fl.type === 'hidden' && a[fl.id] != null) keep[fl.id] = a[fl.id]; });
     const p = submitLeadForm(f, keep, { join: true }), fs = S.formSends.filter(s => s.formId === f.id && s.projectId === p.id).pop(); fs.part = true; fs.resume = mkToken(); web(p);
@@ -3861,12 +4002,15 @@ function publicFormSubmit(token, raw, x) {
   const miss = missingRequired(f, a, true); if (miss.length) return { error: 'Please answer: ' + miss.join(', ') };
   const fake = fakeLead(); if (fake) return { error: fake };
   const open = o.resume ? S.formSends.find(s => s.formId === f.id && s.part && s.resume && s.resume === o.resume && Date.now() - new Date(s.sentAt).getTime() < 864e5) : null;
-  const wasEarly = !!(open && open.early), p = open ? finishLeadForm(f, a, open) : submitLeadForm(f, a, { join: !!bk });
+  const wasEarly = !!(open && open.early), p = formListOnly(f) ? null : open ? finishLeadForm(f, a, open) : submitLeadForm(f, a, { join: !!bk });
+  if (formListOnly(f)) listFormIn(f, a, o.web); if (p && open) emit('form.finished', p, { form: f.name, label: formLabel(f), fid: f.id });
   if (p && wasEarly) { delete open.early; open.status = 'submitted'; const c = contactOf(p); if (c && Array.isArray(c.tags)) c.tags = c.tags.filter(t => t !== FORM_EARLY_TAG); }
   web(p); if (p) formToList(f, a); if (p && fl0.length) { const fs = S.formSends.filter(s => s.formId === f.id && s.projectId === p.id).pop(); if (fs) fs.files = (fs.files || []).concat(fl0.map(z => ({ id: z.id, field: z.field, name: z.name, size: z.size }))).slice(-80); log(p, 'form', `Sent ${fl0.length} file${fl0.length === 1 ? '' : 's'} with "${f.name}"`); }
+  const ending = walk && walk.end; if (p && ending) formEnded(p, f, ending);
   if (p) formAfter(p, f, a, (S.formSends.filter(s => s.formId === f.id && s.projectId === p.id).pop() || {}).id || f.id);
   if (p) leadFormDone(p, f);
   // ruled: one of the form's own rules chose where this person goes. They are not shown the calendar (see cfMount in forms.js).
+  if (ending) { const v = formTalkView(f).ends.find(e => e.id === ending.id); return { thanks: f.thanks, redirect: '', end: { go: v.go, url: v.url, title: cfFill(v.title, f, a), body: cfFill(v.body, f, a) }, pid: p ? p.id : '' }; }
   const to = formGoesTo(f, a), go = /^https?:\/\//i.test(to || '') ? to : ''; return { thanks: f.thanks, redirect: go, note: go ? formGoesNote(f, a) : '', ruled: !!go && formRuled(f, a), pid: p ? p.id : '' };
 }
 function apiLead(d) {
@@ -4002,7 +4146,9 @@ function setExternal(list) { const av = S.settings.availability; if (JSON.string
 
 /* Add the project and contact to each event so a webhook receiver has what it needs in one payload. */
 function enrich(events) {
-  return events.map(e => { const p = proj(e.projectId), c = p ? contactOf(p) : null, m = p ? projMoney(p) : null;
+  return events.map(e => { const p = proj(e.projectId), c = p ? contactOf(p) : null, m = p ? projMoney(p) : null, w = !p && e.type === 'action.meta' ? (e.data || {}).who : null;
+    // An event about somebody on the email list, who has no project: who they are travels with it.
+    if (w) return { event: e.type, occurred_at: e.at, studio: S.settings.studio.name, currency: S.settings.currency || 'USD', data: { name: e.data.name, custom: !!e.data.custom, id: e.data.id }, project: { web: w.web || {}, created: e.at }, contact: { name: w.name, email: w.email, phone: w.phone } };
     return { event: e.type, occurred_at: e.at, studio: S.settings.studio.name, currency: S.settings.currency || 'USD', data: e.data || {},
       project: p ? { id: p.id, name: p.name, stage: stage(p.stage).name, wedding_date: p.eventDate, venue: p.venue, services: p.services, source: p.source, tracking: p.tracking || {}, ...(e.type === 'action.meta' ? { web: p.web || {}, created: p.created } : {}), value: m.total, paid: m.paid, balance: m.balance, portal_url: portalUrl(p) } : null,
       contact: c ? { name: c.name, partner_name: c.partnerName, email: c.email, phone: c.phone } : null }; });
@@ -4046,6 +4192,27 @@ function formIn(d) {
   const text = str(formLines(d.j), 12000), m = S.settings.meta, r = text ? leadFromEmail({ subject: 'Website form', text, raw: d.j, mid: d.mid ? 'form:' + str(d.mid, 200) : '' }, 'your website form', 'Website') : { error: 'No answers were found in it.' };
   m.formIn = { at: nowISO(), n: ((m.formIn || {}).n || 0) + (r.error ? 0 : 1), err: r.error || '', qs: formQs(text).length ? formQs(text) : (m.formIn || {}).qs || [] }; return r;
 }
+/* Leads from Meta's own instant forms (lead ads). The server reads them from Meta (mlRun in worker.js) and hands them over here. Where each form's
+   leads go is the owner's choice: settings.metaLeads.forms[formId], else settings.metaLeads.def. quiet = older leads brought in once: nothing is sent or started. */
+const mlCfg = id => { const x = S.settings.metaLeads || {}; return Object.assign({ pipe: '', stage: '', wf: '' }, x.def || {}, (x.forms || {})[id] || {}); };
+const mlOff = () => { const f = (S.settings.metaLeads || {}).forms || {}; return Object.keys(f).filter(k => f[k].off); };
+function metaLeadsIn(a) {
+  let n = 0; const had = new Set(S.messages.map(m => m.mid).filter(x => x && String(x).startsWith('meta:')));
+  (Array.isArray(a.leads) ? a.leads : []).slice(0, 200).forEach(l => {
+    const mid = 'meta:' + str(l.id, 60); if (!l.id || had.has(mid)) return; had.add(mid);
+    const F = (Array.isArray(l.fields) ? l.fields : []).slice(0, 60).map(f => ({ k: str(f.k, 120).toLowerCase(), q: str(f.q || f.k, 200).replace(/[\s:]+$/, ''), v: str(f.v, 2000) })).filter(f => f.k && f.v), get = (...ks) => (F.find(f => ks.includes(f.k)) || {}).v || '', like = re => (F.find(f => !CONTACT.test(f.k) && re.test(f.q.toLowerCase())) || {}).v || '';
+    const CONTACT = /^(full_name|first_name|last_name|email|work_email|phone_number|work_phone_number|phone)$/, name = get('full_name') || [get('first_name'), get('last_name')].filter(Boolean).join(' '), email = (get('email', 'work_email').match(/[^\s<>]+@[^\s<>]+\.[^\s<>]+/) || [''])[0].toLowerCase(), phone = get('phone_number', 'work_phone_number', 'phone').slice(0, 40); if (!name && !email && !phone) return;
+    const said = F.filter(f => !CONTACT.test(f.k)).map(f => f.q + ': ' + f.v).join('\n'), form = str(l.form, 160) || 'Meta form', when = F.find(f => !CONTACT.test(f.k) && !/birth|born/.test(f.k + f.q.toLowerCase()) && /date|when|day/.test(f.q.toLowerCase()) && readDate(f.v)), c = mlCfg(str(l.formId, 40)), ts = new Date(l.at || ''), at = isNaN(ts) ? nowISO() : ts.toISOString();
+    const t = {}, put = (k, v) => { v = str(v, 300); if (v) t[k] = v; }; put('utm_source', { ig: 'instagram', fb: 'facebook', msg: 'messenger', wa: 'whatsapp' }[l.platform] || 'facebook'); put('utm_medium', l.organic ? 'organic' : 'lead_form'); put('utm_campaign', l.campaign); put('utm_term', l.adset); put('utm_content', l.ad); put('campaign_id', l.campaignId); put('adset_id', l.adsetId); put('ad_id', l.adId);
+    const known = (email && contactByEmail(email)) || null, old = known && S.projects.filter(x => x.contactId === known.id && x.status === 'active').pop();
+    const p = old || createLead({ name: name || email || phone, email, phone, partnerName: like(/(partner|fianc|spouse).*name|name.*(partner|fianc|spouse)/).slice(0, 120), eventDate: when ? readDate(when.v) : '', venue: like(/\bvenue\b|\blocation\b|where .*(wedding|event|getting married|ceremony)/).slice(0, 200), city: get('city').slice(0, 120), budget: like(/\bbudget\b/).slice(0, 120), source: (S.settings.sources || []).find(x => /^meta ads?$/i.test(x)) || 'Meta lead form', tracking: t }, Object.assign({ via: `your Meta form "${form}"`, form, pipe: c.pipe, stage: c.stage }, a.quiet ? { silent: true, home: true, ts: at } : {}));
+    if (old) { const ven = like(/\bvenue\b/).slice(0, 200), oc = contactOf(old); if (!old.venue && ven) old.venue = ven; if (oc && !oc.phone && phone) oc.phone = phone; if (!Object.keys(old.tracking || {}).length) old.tracking = t; if (!old.eventDate && when) old.eventDate = readDate(when.v); } else { p.notes = said.slice(0, 2000); if (a.quiet) p.noAuto = true; }
+    S.messages.push({ id: uid('m'), projectId: p.id, dir: 'in', to: S.settings.studio.email, from: email, subject: form, body: F.map(f => f.q + ': ' + f.v).join('\n'), ts: at, status: 'received', read: !!a.quiet, via: 'email', mid });
+    log(p, 'form', `Answered your Meta form "${form}"${l.ad ? `, from the ad "${str(l.ad, 120)}"` : ''}`, a.quiet ? at : ''); n++;
+    if (!a.quiet && c.wf && !S.runs.some(r => r.projectId === p.id && r.wfId === c.wf)) { const w = S.workflows.find(x => x.id === c.wf); if (w) startRun(w, p); }
+  });
+  if (n) S.settings.meta.metaLeads = { at: nowISO(), n: ((S.settings.meta.metaLeads || {}).n || 0) + n }; return { n };
+}
 const formSenders = () => (S.settings.leadFrom || []).map(x => String(x).toLowerCase()).filter(Boolean);
 function inboundLeads(list) { (Array.isArray(list) ? list : []).slice(0, 20).forEach(m => { if (m.mid && S.messages.some(x => x.mid === str(m.mid, 300))) return; const r = leadFromEmail({ subject: str(m.subject, 300), text: str(m.text, 12000), mid: str(m.mid, 300) }, m.form ? 'your website form' : '', m.form ? 'Website' : ''); if (m.form && !r.error) S.settings.meta.formMailAt = nowISO(); if (r.error) addTask({ title: 'A forwarded email could not be read as a lead: ' + (str(m.subject, 100) || 'no subject'), due: today(), auto: true, notes: r.error }); }); }
 /* First replies waiting to be rewritten in the owner's own voice, with what an AI needs to do it. */
@@ -4066,12 +4233,17 @@ function ownerAlerts() {
     if (e.type === 'task.reminder') { if (a.task !== false) { const tp = proj(e.projectId), w = (e.data || {}).who || '', cm = w ? (S.settings.team || []).find(x => x.id === w) : null; out.push({ to: cm && cm.email ? cm.email : to, toUser: cm ? '' : w, subject: `Reminder: ${(e.data || {}).title}`, body: `${(e.data || {}).title}${tp ? '\n\nProject: ' + tp.name : ''}${(e.data || {}).due ? '\nDue: ' + fmtD(e.data.due) : ''}\n\nOpen your tasks: ${PORTAL_BASE}/app#tasks`, url: '/app#tasks' }); } return; }
     if (e.type === 'briefing.daily') { const d = e.data || {}; out.push({ to, subject: d.subject || 'Your morning briefing', body: (d.lines || []).map(x => '- ' + x).join('\n') + `\n\nOpen Elevate: ${PORTAL_BASE}/app`, url: '/app' }); return; }
     if (e.type === 'text.handoff') { const d = e.data || {}, q = proj(e.projectId), nm = q ? coupleName(contactOf(q)) : d.from; if (a.message !== false) out.push({ to, subject: d.ready ? `Check an answer to ${nm}` : `${nm} needs you`, body: `${d.note}\n\nTheir ${d.via === 'ig' ? 'Instagram message' : 'text'}: ${d.body}\n\nOpen the conversation: ${PORTAL_BASE}/app#${d.via === 'ig' ? 'instagram' : 'texts'}`, url: '/app#' + (d.via === 'ig' ? 'instagram' : 'texts') }); return; }
-    const p = proj(e.projectId); if (!p) return; const hh = /^appointment\./.test(e.type) && (e.data || {}).host && (e.data || {}).host !== HOST_ME ? hostById(e.data.host) : null; const n0 = out.length, c = contactOf(p), who = coupleName(c), link = `\n\nOpen in your CRM: ${PORTAL_BASE}/app#project-${p.id}`, d = e.data || {};
-    if (e.type === 'lead.created' && a.inquiry !== false) { const nw = leadWords(d.form), from = d.form ? `\nForm: ${d.via || d.form}` : d.via ? `\nCame from: ${d.via}` : ''; out.push({ to, subject: `New ${nw}: ${who}`, body: `${who} just came in${p.eventDate ? ' for ' + fmtLong(p.eventDate) : ''}${p.venue ? ' at ' + p.venue : ''}.\n\nEmail: ${c.email || 'not given'}\nPhone: ${c.phone || 'not given'}${from}${link}` });
+    // A form set not to tell the studio (form.alert === false) never does. fmA: what they answered, when it came from a form.
+    const fm = (e.data || {}).fid ? S.forms.find(x => x.id === e.data.fid) : null; if (fm && fm.alert === false && ['lead.created', 'lead.again', 'form.finished', 'list.joined'].includes(e.type)) return;
+    const fmText = rows => (rows.length ? '\n\n' + rows.map(r => `**${r[0]}**\n${r[1]}`).join('\n\n').slice(0, 12000) : '');
+    if (e.type === 'list.joined') { const d = e.data; if (a.inquiry !== false) out.push({ to, subject: `${formLabel(fm) || d.form}: ${d.name || d.email}`, body: `${d.name || d.email} just joined your email list.\n\nEmail: ${d.email}\nForm: ${d.form}${fmText(d.said || [])}\n\nOpen your email list: ${PORTAL_BASE}/app#list`, url: '/app#list' }); return; }
+    const p = proj(e.projectId); if (!p) return; const fmS = fm ? S.formSends.filter(x => x.projectId === p.id && x.formId === fm.id).pop() : null, fmA = fmS ? (fmS.part ? '\n\nThey are still filling in the form. You get the rest when they send it.' : '') + fmText(formAnswerRows(fm, fmS.answers)) : ''; const hh = /^appointment\./.test(e.type) && (e.data || {}).host && (e.data || {}).host !== HOST_ME ? hostById(e.data.host) : null; const n0 = out.length, c = contactOf(p), who = coupleName(c), link = `\n\nOpen in your CRM: ${PORTAL_BASE}/app#project-${p.id}`, d = e.data || {};
+    if (e.type === 'lead.created' && a.inquiry !== false) { const nw = leadWords(d.form), from = d.form ? `\nForm: ${d.via || d.form}` : d.via ? `\nCame from: ${d.via}` : ''; out.push({ to, subject: `New ${nw}: ${who}`, body: `${who} just came in${p.eventDate ? ' for ' + fmtLong(p.eventDate) : ''}${p.venue ? ' at ' + p.venue : ''}.\n\nEmail: ${c.email || 'not given'}\nPhone: ${c.phone || 'not given'}${from}${fmA}${link}` });
       // The lead has an owner: that person hears about it too, at their own address. Never twice to the same address.
       const cm = p.ownerId ? (S.settings.team || []).find(x => x.id === p.ownerId) : null, same = cm && (!cm.email || String(cm.email).toLowerCase() === String(to).toLowerCase());
-      if (p.ownerId && !same) out.push({ to: cm ? cm.email : to, toUser: cm ? '' : p.ownerId, copy: true, noPush: true, subject: `New ${nw} for you: ${who}`, body: `${who} just came in and is yours.\n\nEmail: ${c.email || 'not given'}\nPhone: ${c.phone || 'not given'}${from}${link}` }); }
-    else if (e.type === 'lead.again' && a.inquiry !== false) out.push({ to, subject: d.known ? `${d.label || d.form}: ${who}` : `Applied again${d.label ? ' (' + d.label + ')' : ''}: ${who}`, body: d.known ? `${who} just sent "${d.form || 'your form'}".${link}` : `${who} was already a lead and just sent "${d.form || 'your form'}". Their new answers are on the lead you have.${link}` });
+      if (p.ownerId && !same) out.push({ to: cm ? cm.email : to, toUser: cm ? '' : p.ownerId, copy: true, noPush: true, subject: `New ${nw} for you: ${who}`, body: `${who} just came in and is yours.\n\nEmail: ${c.email || 'not given'}\nPhone: ${c.phone || 'not given'}${from}${fmA}${link}` }); }
+    else if (e.type === 'lead.again' && a.inquiry !== false) out.push({ to, subject: d.known ? `${d.label || d.form}: ${who}` : `Applied again${d.label ? ' (' + d.label + ')' : ''}: ${who}`, body: d.known ? `${who} just sent "${d.form || 'your form'}".${fmA}${link}` : `${who} was already a lead and just sent "${d.form || 'your form'}". Their new answers are on the lead you have.${fmA}${link}` });
+    else if (e.type === 'form.finished' && a.inquiry !== false) out.push({ to, subject: `Finished ${d.label || d.form}: ${who}`, body: `${who} sent the whole form.\n\nEmail: ${c.email || 'not given'}\nPhone: ${c.phone || 'not given'}${fmA}${link}` });
     else if (e.type === 'appointment.booked' && a.booked !== false) out.push({ to, subject: `Call booked: ${who}`, body: `${who} booked a time with you.${link}` });
     else if (e.type === 'appointment.cancelled' && d.by === 'client' && a.booked !== false) out.push({ to, subject: `Booking cancelled: ${who}`, body: `${who} cancelled their ${d.session || 'booking'}${d.start ? ' on ' + fmtD(d.start.slice(0, 10)) : ''}.${link}` });
     else if (e.type === 'appointment.rescheduled' && d.by === 'client' && a.booked !== false) out.push({ to, subject: `Booking moved: ${who}`, body: `${who} moved their ${d.session || 'booking'} to ${d.start ? fmtLong(d.start.slice(0, 10)) + ' at ' + hm12(hm(d.start.slice(11))) : 'a new time'}.${link}` });
@@ -4460,7 +4632,7 @@ const MCP_TOOLS = [
   { name: 'list_templates', description: 'The studio\'s email templates, contract templates, proposal templates and packages, by name. Call this before making a new template so you do not make a second copy.', inputSchema: { type: 'object', properties: {} } },
   { name: 'create_contract_template', description: 'Save a new contract template. Write the full agreement as plain text, one clause per paragraph, with a short heading line before each clause. Smart fields such as {{client.fullNames}}, {{event.date}}, {{event.venue}}, {{project.total}} and {{studio.name}} are filled in for each client. This does not send or sign anything. Tell the owner to read it under Tools, Templates, and to have their own lawyer check it.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, body: { type: 'string', description: 'The full text of the agreement.' } }, required: ['name', 'body'] } },
   { name: 'create_proposal_template', description: 'Save a new designed proposal template the owner can pick when starting a proposal. Give the blocks in order. Block types: hero (title, sub), heading (text), text (text), image (src, caption), gallery (srcs), split (title, text, src), video (url: YouTube, Vimeo or MP4 link), quote (text, who), faq (items: [{q, a}]), steps (title, items), columns (title, items, up to 6), addons (title, note), button (label, url), divider, packages (title, note). Include exactly one packages block: it is where the client picks and books. Images must be https links the owner gave you; leave src empty otherwise and tell the owner to add photos. Smart fields work in text. Tell the owner to open it under Tools, Templates, Proposals to check it.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, look: { type: 'string', enum: ['studio', 'paper', 'white', 'dark'], description: 'studio follows the CRM\'s own colors.' }, width: { type: 'string', enum: ['narrow', 'medium', 'wide'] }, blocks: { type: 'array', items: { type: 'object' } } }, required: ['name', 'blocks'] } },
-  { name: 'create_workflow', description: 'Build a workflow. A quote step drafts a proposal: packages is a list of package names (leave it out to offer the ones that fit) and body is the note at the top; it waits for the owner. Tests can check date_open, date_taken, place (a state or country), near and far (miles from home), and said (form_id, question_id and the exact answer in value). stop_when_they_reply ends it once the person writes back. It is saved SWITCHED OFF; tell the owner to open Tools, Workflows in Elevate, check it and switch it on. Call list_workflows first for the trigger types, step types, stage ids and email template ids.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, trigger: { type: 'string', description: 'A trigger type from list_workflows' }, stage: { type: 'string', description: 'For the stage_entered trigger: the stage name or id' }, first_payment_only: { type: 'boolean', description: 'For the payment_received trigger' }, form_id: { type: 'string', description: 'For the form_submitted trigger: only this form (an id from forms in list_workflows). Leave out for any form.' }, event_type: { type: 'string', description: 'For the appointment_booked, appointment_ended, appointment_cancelled, appointment_rescheduled, appointment_noshow and appointment_showed triggers: only this kind of booking (name or id from event_types)' }, days: { type: 'integer', description: 'For the no_reply and before_date triggers' }, date_field: { type: 'string', description: 'For the before_date trigger: a date from list_workflows other than the event date, such as delivery' }, booked_only: { type: 'boolean', description: 'For the before_date trigger. Default true.' }, tag: { type: 'string', description: 'For the tag_added trigger' }, stop_when_booked: { type: 'boolean' }, run_again: { type: 'boolean', description: 'Let it run more than once for the same client (it never runs twice at the same moment)' }, steps: { type: 'array', description: 'In order. Any number of steps.', items: { type: 'object', properties: { type: { type: 'string', description: 'email, form (send a questionnaire), send (a booking link, a link, or their proposal, invoice or contract), until (hold here until they fill in a form, sign, pay, book a call or reply), task, text (send a text message), claude (leave a job for Claude), stage, tag, untag, note, meta, wait, start (start another workflow), stop (end this workflow), or if (two paths)' }, email_template_id: { type: 'string', description: 'For an email step: a template id. Or leave it out and give subject and body.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Email body. Fields such as {{client.firstName}}, {{event.date}} and {{portal.link}} are filled in for each client.' }, mode: { type: 'string', enum: ['ask', 'draft'], description: 'For an email step. ask (default): waits for a yes. draft: saved as a draft for the owner to finish and send, for emails that need a personal link or note.' }, what: { type: 'string', description: 'For a send step: booking, link, proposal, invoice or contract. For an until step: form, signed, paid, call, reply or booked.' }, event_type: { type: 'string', description: 'For a send step with what booking, or an until step with what call' }, url: { type: 'string', description: 'For a send step with what link' }, max_days: { type: 'integer', description: 'For an until step: longest to wait, 0 for as long as it takes' }, if_not: { type: 'string', enum: ['go', 'stop'], description: 'For an until step with max_days: go on or end the workflow' }, date_field: { type: 'string', description: 'For timing before_date and after_date' }, workflow: { type: 'string', description: 'For a start step: the name or id of the other workflow' }, tests: { type: 'array', description: 'For an if step: what to check. test is one of the if_tests from list_workflows; value is the stage name, tag, words or number that test needs.', items: { type: 'object', properties: { test: { type: 'string' }, value: { type: 'string' } }, required: ['test'] } }, match: { type: 'string', enum: ['all', 'any'], description: 'For an if step with several tests. Default all.' }, yes: { type: 'array', description: 'For an if step: the steps when the tests pass. Same shape as steps; an if can sit inside an if.', items: { type: 'object' } }, no: { type: 'array', description: 'For an if step: the steps when they do not.', items: { type: 'object' } }, form_id: { type: 'string', description: 'For a form step: a questionnaire id from list_workflows' }, title: { type: 'string', description: 'Task title, tag, note, text message, or the job for Claude' }, stage: { type: 'string' }, meta_event: { type: 'string', description: 'Lead, Schedule or Purchase' }, wait: { type: 'integer', description: 'How long after the previous step' }, wait_unit: { type: 'string', enum: ['minutes', 'hours', 'days'] }, timing: { type: 'string', enum: ['after_previous', 'before_event', 'after_event', 'before_appointment', 'after_appointment', 'before_date', 'after_date', 'before_wedding', 'after_wedding'], description: 'Default after_previous. before_event and after_event count days from the event date. before_appointment and after_appointment count from their call or session, in minutes, hours or days. before_date and after_date count days from date_field.' } }, required: ['type'] } } }, required: ['name', 'trigger', 'steps'] } }
+  { name: 'create_workflow', description: 'Build a workflow. A quote step drafts a proposal: packages is a list of package names (leave it out to offer the ones that fit) and body is the note at the top; it waits for the owner. Tests can check date_open, date_taken, place (a state or country), near and far (miles from home), and said (form_id, question_id and the exact answer in value; op can be not, has, or for numbers and calculated numbers gt, gte, lt, lte). stop_when_they_reply ends it once the person writes back. It is saved SWITCHED OFF; tell the owner to open Tools, Workflows in Elevate, check it and switch it on. Call list_workflows first for the trigger types, step types, stage ids and email template ids.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, trigger: { type: 'string', description: 'A trigger type from list_workflows' }, stage: { type: 'string', description: 'For the stage_entered trigger: the stage name or id' }, first_payment_only: { type: 'boolean', description: 'For the payment_received trigger' }, form_id: { type: 'string', description: 'For the form_submitted trigger: only this form (an id from forms in list_workflows). Leave out for any form.' }, event_type: { type: 'string', description: 'For the appointment_booked, appointment_ended, appointment_cancelled, appointment_rescheduled, appointment_noshow and appointment_showed triggers: only this kind of booking (name or id from event_types)' }, days: { type: 'integer', description: 'For the no_reply and before_date triggers' }, date_field: { type: 'string', description: 'For the before_date trigger: a date from list_workflows other than the event date, such as delivery' }, booked_only: { type: 'boolean', description: 'For the before_date trigger. Default true.' }, tag: { type: 'string', description: 'For the tag_added trigger' }, stop_when_booked: { type: 'boolean' }, run_again: { type: 'boolean', description: 'Let it run more than once for the same client (it never runs twice at the same moment)' }, steps: { type: 'array', description: 'In order. Any number of steps.', items: { type: 'object', properties: { type: { type: 'string', description: 'email, form (send a questionnaire), send (a booking link, a link, or their proposal, invoice or contract), until (hold here until they fill in a form, sign, pay, book a call or reply), task, text (send a text message), claude (leave a job for Claude), stage, tag, untag, note, meta, wait, start (start another workflow), stop (end this workflow), or if (two paths)' }, email_template_id: { type: 'string', description: 'For an email step: a template id. Or leave it out and give subject and body.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Email body. Fields such as {{client.firstName}}, {{event.date}} and {{portal.link}} are filled in for each client.' }, mode: { type: 'string', enum: ['ask', 'draft'], description: 'For an email step. ask (default): waits for a yes. draft: saved as a draft for the owner to finish and send, for emails that need a personal link or note.' }, what: { type: 'string', description: 'For a send step: booking, link, proposal, invoice or contract. For an until step: form, signed, paid, call, reply or booked.' }, event_type: { type: 'string', description: 'For a send step with what booking, or an until step with what call' }, url: { type: 'string', description: 'For a send step with what link' }, max_days: { type: 'integer', description: 'For an until step: longest to wait, 0 for as long as it takes' }, if_not: { type: 'string', enum: ['go', 'stop'], description: 'For an until step with max_days: go on or end the workflow' }, date_field: { type: 'string', description: 'For timing before_date and after_date' }, workflow: { type: 'string', description: 'For a start step: the name or id of the other workflow' }, tests: { type: 'array', description: 'For an if step: what to check. test is one of the if_tests from list_workflows; value is the stage name, tag, words or number that test needs.', items: { type: 'object', properties: { test: { type: 'string' }, value: { type: 'string' } }, required: ['test'] } }, match: { type: 'string', enum: ['all', 'any'], description: 'For an if step with several tests. Default all.' }, yes: { type: 'array', description: 'For an if step: the steps when the tests pass. Same shape as steps; an if can sit inside an if.', items: { type: 'object' } }, no: { type: 'array', description: 'For an if step: the steps when they do not.', items: { type: 'object' } }, form_id: { type: 'string', description: 'For a form step: a questionnaire id from list_workflows' }, title: { type: 'string', description: 'Task title, tag, note, text message, or the job for Claude' }, stage: { type: 'string' }, meta_event: { type: 'string', description: 'Lead, Schedule or Purchase' }, wait: { type: 'integer', description: 'How long after the previous step' }, wait_unit: { type: 'string', enum: ['minutes', 'hours', 'days'] }, timing: { type: 'string', enum: ['after_previous', 'before_event', 'after_event', 'before_appointment', 'after_appointment', 'before_date', 'after_date', 'before_wedding', 'after_wedding'], description: 'Default after_previous. before_event and after_event count days from the event date. before_appointment and after_appointment count from their call or session, in minutes, hours or days. before_date and after_date count days from date_field.' } }, required: ['type'] } } }, required: ['name', 'trigger', 'steps'] } }
 ];
 const isEmailish = v => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || ''));
 /* Claude and the studio's website. Claude changes the DRAFT only; the owner looks at it on the Website page and presses Publish.
@@ -4735,7 +4907,7 @@ function mcpCall(a) {
         else if (t === 'if') {
           if (depth >= 6) { err = 'An if step can sit at most six deep.'; return; }
           s.any = x.match === 'any'; s.tests = [];
-          for (const c of Array.isArray(x.tests) ? x.tests.slice(0, 12) : []) { const k = str(c && c.test, 30), def = WF_TESTS[k]; if (!def) { err = 'Unknown test "' + k + '". Use one of: ' + Object.keys(WF_TESTS).join(', '); return; } let v = str(c.value, 200); if (def[1] === 'stage') { const st = mcpStage(v); if (!st) { err = 'The test ' + k + ' needs a stage name.'; return; } v = st.id; } else if (def[1] === 'form') { const f = S.forms.find(e => e.id === (v || str(c.form_id, 60))); if (!f) { err = 'The test ' + k + ' needs a form id in value.'; return; } v = f.id; } else if (def[1] && !v) { err = 'The test ' + k + ' needs a value.'; return; } if (k === 'said') { const f = S.forms.find(e => e.id === str(c.form_id, 60)), fl = f && f.fields.find(e => e.id === str(c.question_id, 60)); if (!fl) { err = 'The test said needs form_id and question_id of a question that exists.'; return; } s.tests.push({ k, v, f: f.id + '|' + fl.id }); continue; } s.tests.push(def[1] ? { k, v } : { k }); }
+          for (const c of Array.isArray(x.tests) ? x.tests.slice(0, 12) : []) { const k = str(c && c.test, 30), def = WF_TESTS[k]; if (!def) { err = 'Unknown test "' + k + '". Use one of: ' + Object.keys(WF_TESTS).join(', '); return; } let v = str(c.value, 200); if (def[1] === 'stage') { const st = mcpStage(v); if (!st) { err = 'The test ' + k + ' needs a stage name.'; return; } v = st.id; } else if (def[1] === 'form') { const f = S.forms.find(e => e.id === (v || str(c.form_id, 60))); if (!f) { err = 'The test ' + k + ' needs a form id in value.'; return; } v = f.id; } else if (def[1] && !v) { err = 'The test ' + k + ' needs a value.'; return; } if (k === 'said') { const f = S.forms.find(e => e.id === str(c.form_id, 60)), fl = f && f.fields.find(e => e.id === str(c.question_id, 60)); if (!fl) { err = 'The test said needs form_id and question_id of a question that exists.'; return; } const op = FORM_OPS.concat(FORM_NUMS).some(o => o[0] === c.op) && c.op !== 'is' ? { op: c.op } : {}; s.tests.push({ k, v, f: f.id + '|' + fl.id, ...op }); continue; } s.tests.push(def[1] ? { k, v } : { k }); }
           if (!s.tests.length) { err = 'An if step needs at least one test.'; return; }
           out.push(s); add(Array.isArray(x.yes) ? x.yes : [], s.id, 'yes', depth + 1); add(Array.isArray(x.no) ? x.no : [], s.id, 'no', depth + 1); continue;
         }
@@ -4886,6 +5058,8 @@ function refundAsk(a) {
     "markPaid(a.p.invoice_id, a.p.part_id, a.p.amount, a.method, a.ref)": function (a) { return (markPaid(a.p.invoice_id, a.p.part_id, a.p.amount, a.method, a.ref)); },
     "mcpCall(a)": function (a) { return (mcpCall(a)); },
     "mcpList()": function (a) { return (mcpList()); },
+    "metaLeadsIn(a)": function (a) { return (metaLeadsIn(a)); },
+    "mlOff()": function (a) { return (mlOff()); },
     "orderAllows(a)": function (a) { return (orderAllows(a)); },
     "orderCreate(a)": function (a) { return (orderCreate(a)); },
     "orderPaid(a)": function (a) { return (orderPaid(a)); },
