@@ -1,6 +1,6 @@
 // GENERATED FILE. Do not edit. Change public/js/core.js, engine.js, seed.js or src/ctx-extra.js instead,
 // then run "npm run build" (wrangler does this for you before dev and deploy).
-export const VERSION = "3.48.0";
+export const VERSION = "3.52.0";
 // How this copy was put online (see buildInfo in scripts/build.mjs). Status reads it to say how updates arrive.
 export const BUILD = {"ci":false,"repo":"","branch":"main","auto":true,"early":false,"flow":"# Keeps this copy of Elevate on the newest version. It runs by itself once a day, and you can run it any time:\n# Actions, then \"Update Elevate\", then \"Run workflow\".\n#\n# It replaces the program, never the data. Your clients, projects and settings live in your Cloudflare database.\n# It leaves wrangler.jsonc alone (that file says which database and address are yours) and CUSTOM.md too.\n# If you or Claude changed the code in this copy, turn this off first (Actions, \"Update Elevate\", the \"...\" menu,\n# \"Disable workflow\"): an update replaces changed files with the standard ones.\nname: Update Elevate\non:\n  schedule:\n    - cron: \"23 9 * * *\"\n  workflow_dispatch:\npermissions:\n  contents: write\nenv:\n  ELEVATE_SOURCE: https://github.com/peytonbh716/elevate-studio.git\njobs:\n  update:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n      - name: Get the newest version\n        run: |\n          git clone --depth 1 \"$ELEVATE_SOURCE\" /tmp/elevate-new\n          bash /tmp/elevate-new/scripts/apply-update.sh /tmp/elevate-new .\n","name":"elevate"};
 // The email markup from core.js, on its own, for sendOne in worker.js.
@@ -111,7 +111,29 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const uid = (p = 'x') => p + Math.random().toString(36).slice(2, 9);
 const endDot = s => { s = String(s == null ? '' : s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };   // ends a sentence with a name such as "Smith Co." without a second period
 const clone = o => JSON.parse(JSON.stringify(o));
-const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const r2n = n => Math.round((Number(n) || 0) * 100) / 100;
+/* ---------- currencies ----------
+   Every amount is kept as a plain number in the studio's own currency (S.settings.currency). Inside Elevate "cents" always means that number times 100, in every
+   currency; only the payment services are told something else (stripeOut and stripeIn in worker.js). CUR_WHOLE has no smaller unit, so r2, which rounds
+   every amount of money, rounds those to whole numbers. Use r2n for a number that is not the studio's money. */
+const CUR_TOP = ['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'NZD', 'CHF', 'ZAR', 'MXN', 'SGD', 'JPY'];
+const CUR_ALL = 'AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BHD BIF BMD BND BOB BRL BSD BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CVE CZK DJF DKK DOP DZD EGP ETB EUR FJD FKP GBP GEL GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SEK SGD SHP SLE SOS SRD SZL THB TJS TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VND VUV WST XAF XCD XOF XPF YER ZAR ZMW'.split(' ');
+const CUR_WHOLE = ['BIF', 'CLP', 'DJF', 'GNF', 'HUF', 'ISK', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'TWD', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'];
+const curOk = c => CUR_ALL.includes(c), curNow = () => { const c = S && S.settings && S.settings.currency; return curOk(c) ? c : 'USD'; }, curWhole = () => CUR_WHOLE.includes(curNow());
+// Roughly how many of this currency make one dollar, to the nearest 1, 10, 100... Only for limits and suggested amounts (tips, late fees), never for a price.
+const CUR_SIZE = { 10: 'CNY CZK DKK DOP EGP ETB GTQ HKD HNL MAD MDL MOP MUR MVR MXN NAD NIO NOK BWP SCR SEK SRD SZL LSL THB TWD TRY UAH UYU ZAR ZMW'.split(' '), 100: 'AFN ALL AMD BDT CVE DJF DZD GMD GYD HTG HUF INR ISK JMD JPY KES KGS KMF KZT LKR LRD MKD MZN NPR PHP PKR RSD RUB VUV XPF YER'.split(' '), 1000: 'AOA ARS BIF CDF CLP COP CRC KHR KRW MGA MMK MNT MWK NGN PYG RWF SOS TZS UGX XAF XOF'.split(' '), 10000: 'GNF IDR LAK LBP UZS VND'.split(' ') };
+const curSize = () => { const c = curNow(), k = Object.keys(CUR_SIZE).find(x => CUR_SIZE[x].includes(c)); return Number(k) || 1; };
+// PayPal and Square take fewer currencies than Stripe. A button is never shown for one they would refuse.
+const CUR_PAY = { paypal: 'AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF ILS JPY MXN MYR NOK NZD PHP PLN SEK SGD THB TWD USD'.split(' '), square: ['AUD', 'CAD', 'EUR', 'GBP', 'JPY', 'USD'] };
+const payTakes = k => !CUR_PAY[k] || CUR_PAY[k].includes(curNow());
+/* Where the gallery store sends prints: S.settings.store.ship is a list of country codes, or 'all'. Until the owner chooses, it is the country the currency belongs to.
+   LANDS is what Stripe's checkout can ask an address for. Stripe takes none for AS CC CU CX FM HM IR KP MH MP NF PW SY UM VI, and SD only on newer accounts. */
+const LANDS = 'AD AE AF AG AI AL AM AO AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TC TD TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW'.split(' ');
+const LAND_EU = 'AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '), LAND_EURO = LAND_EU.filter(c => !['CZ', 'DK', 'HU', 'PL', 'RO', 'SE'].includes(c));
+const LAND_X = { EUR: LAND_EURO, XOF: 'BF BJ CI GW ML NE SN TG'.split(' '), XAF: 'CF CG CM GA GQ TD'.split(' '), XCD: 'AG AI DM GD KN LC MS VC'.split(' '), XPF: ['NC', 'PF', 'WF'] };
+function landHome() { const c = curNow(), one = c.slice(0, 2); return LAND_X[c] || (LANDS.includes(one) ? [one] : ['US']); }   // a currency code starts with its country's code
+function shipTo() { const v = ((S.settings || {}).store || {}).ship; if (v === 'all') return LANDS; const l = Array.isArray(v) ? v.filter(c => LANDS.includes(c)) : []; return l.length ? l : landHome(); }
+const r2 = n => (curWhole() ? Math.round(Number(n) || 0) : r2n(n));
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => ymd(new Date());
@@ -240,7 +262,7 @@ function ago(iso) {
 }
 function dur(mins) { if (mins == null) return '—'; if (mins < 60) return Math.round(mins) + ' min'; if (mins < 1440) return (mins / 60).toFixed(mins < 600 ? 1 : 0) + ' hr'; return (mins / 1440).toFixed(1) + ' days'; }
 function money(n) {
-  const v = Number(n) || 0; const whole = Math.abs(Math.round(v * 100) % 100) === 0;
+  const v = Number(n) || 0; const whole = curWhole() || Math.abs(Math.round(v * 100) % 100) === 0;
   try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: S.settings.currency || 'USD', minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 }).format(v); }
   catch (e) { return '$' + v.toFixed(whole ? 0 : 2); }
 }
@@ -900,7 +922,7 @@ function partCut(inv, part, back) {
 const quietImp = p => !!(p && p.imp && p.noAuto), awayInv = (p, inv) => !!(p && p.away && inv && inv.imp), awayIn = p => (p && p.away ? String(p.away.in || 'your old CRM') : '');
 const lateFeesOn = inv => r2((inv.schedule || []).reduce((s, x) => s + ((x.lateFee && Number(x.lateFee.amount)) || 0), 0));
 function lateFeeCfg() {
-  const x = (S.settings.payments || {}).lateFee || {}, type = x.type === 'pct' ? 'pct' : 'flat', value = Math.min(type === 'pct' ? 50 : 10000, Math.max(0, Number(x.value) || 0));
+  const x = (S.settings.payments || {}).lateFee || {}, type = x.type === 'pct' ? 'pct' : 'flat', value = Math.min(type === 'pct' ? 50 : 10000 * curSize(), Math.max(0, Number(x.value) || 0));
   return { on: !!x.on && value > 0, type, value, days: Math.min(365, Math.max(1, Math.round(Number(x.days)) || 5)), from: x.from || '' };
 }
 const lateFeeFor = part => { const c = lateFeeCfg(), base = r2(part.amount - ((part.lateFee || {}).amount || 0)); return r2(c.type === 'pct' ? base * c.value / 100 : c.value); };
@@ -1054,9 +1076,10 @@ function sendInvoice(inv, opt = {}) {
    or "words": one sentence, such as a Venmo name), words, picks (the amounts offered). A project can differ: tipAsk "on" or "off".
    A tip is always a choice made at that moment. It is never part of automatic payments. */
 const TIP_WHEN = [['booking', 'At booking, with the first payment'], ['every', 'With every payment'], ['last', 'With the last payment'], ['before', 'Before the event'], ['day', 'On the day of the event'], ['after', 'After the event']];
+const tipMin = () => curSize(), tipMax = () => 5000 * curSize(), tipFits = n => n >= tipMin() && n <= tipMax(), tipPicks = () => [50, 100, 200].map(n => n * curSize()), tipSay = () => 'Enter a tip between ' + money(tipMin()) + ' and ' + money(tipMax()) + '.';
 function tipCfg() {
-  const x = (S.settings.payments || {}).tip || {}, when = (Array.isArray(x.when) ? x.when : ['day', 'after']).filter(k => TIP_WHEN.some(w => w[0] === k)), picks = (Array.isArray(x.picks) ? x.picks : []).map(Number).filter(n => n >= 1 && n <= 5000).slice(0, 4);
-  return { on: !!(S.settings.payments || {}).tips, mode: x.mode === 'words' ? 'words' : 'card', when, days: Math.min(365, Math.max(1, Math.round(Number(x.days)) || 7)), words: String(x.words || '').slice(0, 400), title: String(x.title || '').slice(0, 80), picks: picks.length ? picks : [50, 100, 200] };
+  const x = (S.settings.payments || {}).tip || {}, when = (Array.isArray(x.when) ? x.when : ['day', 'after']).filter(k => TIP_WHEN.some(w => w[0] === k)), picks = (Array.isArray(x.picks) ? x.picks : []).map(Number).filter(tipFits).slice(0, 4);
+  return { on: !!(S.settings.payments || {}).tips, mode: x.mode === 'words' ? 'words' : 'card', when, days: Math.min(365, Math.max(1, Math.round(Number(x.days)) || 7)), words: String(x.words || '').slice(0, 400), title: String(x.title || '').slice(0, 80), picks: picks.length ? picks : tipPicks() };
 }
 // Is the tip offered on its own right now? (`part`: is it offered beside this payment?)
 function tipNow(p, inv, part) {
@@ -1133,7 +1156,7 @@ const docDesignOf = doc => (doc && doc.dz ? (S.settings.docDesigns || []).find(x
 // The design a client's page wears: one made for them, else the studio's own for everyone. '-' is the simple page on purpose.
 const portalDesign = p => { const id = (p && p.portalDz) || (S.settings.docDefault || {}).portal || ''; return !id || id === '-' ? null : (S.settings.docDesigns || []).find(x => x.id === id && x.kind === 'portal') || null; };
 const daysSay = p => { const n = p && p.eventDate ? dayDiff(p.eventDate, today()) : null; return n == null || n < 0 ? '' : n === 0 ? 'Today!' : n + (n === 1 ? ' day to go' : ' days to go'); };
-const moneySign = () => money(0).replace(/[\d.,\s]+/g, '') || '$';
+const moneySign = () => money(0).replace(/[\d.,]+/g, '') || '$';
 function docCtx(kind, doc) {
   const st = S.settings.studio, p = doc ? proj(doc.projectId) : null, c = p ? contactOf(p) : null, wed = st.kind !== 'other', loose = kind === 'guide' || kind === 'brochure';
   const ids = doc && doc.packageIds, list = kind === 'contract' || (doc && doc.final) ? [] : (ids ? ids.map(id => pkg(id)).filter(Boolean) : S.packages.slice(0, loose ? 12 : 3)), adds = kind === 'contract' || (doc && doc.final) ? [] : (doc && doc.addonIds ? doc.addonIds.map(id => S.addons.find(a => a.id === id)).filter(Boolean) : S.addons.filter(a => a.name).slice(0, 20));
@@ -3691,22 +3714,31 @@ function agreementSign(d) {
 }
 /* The gallery store. Every price, discount and total is worked out here from the studio's own records; what a browser sends is
    only which product, which photo and how many. Money is whole cents throughout. */
-const STORE_KINDS = ['print', 'digital', 'digital-all', 'other'], centsOf = v => Math.max(0, Math.round((Number(v) || 0) * 100));
+const STORE_KINDS = ['print', 'digital', 'digital-all', 'other'], centsOf = v => Math.max(0, Math.round(r2(v) * 100)), centsR = c => Math.round(r2(c / 100) * 100);
 function storeFace() {
   const st = S.settings.store || {}; if (!st.on) return null; const td = today(), pr = st.promo || {};
   const products = (st.products || []).filter(p => p && !p.off && STORE_KINDS.includes(p.kind) && centsOf(p.price) > 0).slice(0, 40).map(p => ({ id: p.id, name: str(p.name, 80), kind: p.kind, cents: centsOf(p.price), price: money(Number(p.price)), desc: str(p.desc, 200) }));
-  return products.length ? { products, promo: pr.text && (!pr.until || pr.until >= td) ? { text: str(pr.text, 160), code: str(pr.code, 30) } : null, currency: (S.settings.currency || 'USD').toLowerCase() } : null;
+  return products.length ? { products, promo: pr.text && (!pr.until || pr.until >= td) ? { text: str(pr.text, 160), code: str(pr.code, 30) } : null, currency: (S.settings.currency || 'USD').toLowerCase(), ship: shipTo(), any: (S.settings.store || {}).ship === 'all', post: postCfg().on ? postCfg() : null } : null;
+}
+/* Shipping: one price for each order, by where it goes. settings.store.post = { home, in, out }: the business's own country, the price there and the price everywhere else. */
+function postCfg() { const x = (S.settings.store || {}).post || {}, h = landHome(), a = centsOf(x.in), b = centsOf(x.out); return { on: a + b > 0, home: LANDS.includes(x.home) ? x.home : h.length === 1 ? h[0] : '', in: a, out: b }; }
+const physical = l => l.kind === 'print' || l.kind === 'other';
+// An address typed here, for an order a code pays for in full: nobody asks for it at the payment page then.
+const ZIP_LANDS = ['US', 'CA', 'GB', 'AU', 'NZ'].concat(LAND_EU.filter(c => c !== 'IE'));
+function addrOf(a, to) {
+  const o = { name: str(a.name, 120).trim(), line1: str(a.line1, 160).trim(), line2: str(a.line2, 160).trim(), city: str(a.city, 80).trim(), state: str(a.state, 80).trim(), zip: str(a.zip, 20).trim(), country: to || (shipTo().includes(a.country) ? a.country : '') };
+  return o.name.length < 2 || o.line1.length < 3 || o.city.length < 2 ? { error: 'Type a name, street address and city.' } : !o.country ? { error: 'Choose the country to ship to.' } : ZIP_LANDS.includes(o.country) && o.zip.length < 3 ? { error: 'Type the ZIP or postal code.' } : o;
 }
 // A code typed at checkout is a coupon (a discount) or a gift card (money already paid). Returns what it takes off, in cents.
-function storeCode(code, subtotal) {
+function storeCode(code, subtotal, post = 0) {   // a coupon is for the products; a gift card is money, so it pays for shipping too
   const st = S.settings.store || {}, c = String(code || '').trim().toLowerCase(); if (!c) return { off: 0 };
   // An order that has been started but not paid yet still holds its code for a day (as long as its checkout page stays open), so the same
   // gift card or last coupon use cannot be spread over several checkouts opened at once.
   const since = new Date(Date.now() - 864e5).toISOString(), held = (S.orders || []).filter(o => o.status === 'pending' && o.created > since);
   const cp = (st.coupons || []).find(x => String(x.code || '').toLowerCase() === c);
-  if (cp) { if ((cp.until && cp.until < today()) || (Number(cp.max) > 0 && (Number(cp.uses) || 0) + held.filter(o => o.coupon === cp.id).length >= Number(cp.max))) return { error: 'That code has ended.' }; return { coupon: cp.id, label: cp.code, off: Math.min(subtotal, cp.type === 'amount' ? centsOf(cp.value) : Math.round(subtotal * Math.min(100, Math.max(0, Number(cp.value) || 0)) / 100)) }; }
+  if (cp) { if ((cp.until && cp.until < today()) || (Number(cp.max) > 0 && (Number(cp.uses) || 0) + held.filter(o => o.coupon === cp.id).length >= Number(cp.max))) return { error: 'That code has ended.' }; return { coupon: cp.id, label: cp.code, off: Math.min(subtotal, cp.type === 'amount' ? centsOf(cp.value) : centsR(subtotal * Math.min(100, Math.max(0, Number(cp.value) || 0)) / 100)) }; }
   const gf = (st.gifts || []).find(x => String(x.code || '').toLowerCase() === c);
-  if (gf) { const bal = Math.max(0, centsOf(gf.balance) - held.filter(o => o.gift === gf.id).reduce((n, o) => n + (Number(o.discount) || 0), 0)); if (!bal) return { error: centsOf(gf.balance) ? 'That gift card is being used on another order. Finish that order, or try again tomorrow.' : 'That gift card has been used up.' }; return { gift: gf.id, label: gf.code, off: Math.min(subtotal, bal) }; }
+  if (gf) { const bal = Math.max(0, centsOf(gf.balance) - held.filter(o => o.gift === gf.id).reduce((n, o) => n + (Number(o.discount) || 0), 0)); if (!bal) return { error: centsOf(gf.balance) ? 'That gift card is being used on another order. Finish that order, or try again tomorrow.' : 'That gift card has been used up.' }; return { gift: gf.id, label: gf.code, off: Math.min(subtotal + post, bal) }; }
   return { error: 'That code is not valid.' };
 }
 function orderSettle(o, ref, ship) {
@@ -3714,7 +3746,7 @@ function orderSettle(o, ref, ship) {
   if (o.coupon) { const cp = (st.coupons || []).find(x => x.id === o.coupon); if (cp) cp.uses = (Number(cp.uses) || 0) + 1; }
   if (o.gift) { const gf = (st.gifts || []).find(x => x.id === o.gift); if (gf) gf.balance = Math.max(0, centsOf(gf.balance) - o.discount) / 100; }
   addTask({ title: `New order from ${o.name || o.email}: ${money(o.total / 100)}`, projectId: p ? p.id : '', due: today(), auto: true, notes: o.lines.map(l => `${l.qty} × ${l.name}${l.itemName ? ' (' + l.itemName + ')' : ''}`).join('\n') });
-  if (p) { log(p, 'payment', `Gallery order paid: ${money(o.total / 100)} by ${o.name || o.email}`); if (mailOn('order')) sendEmail(p, { to: o.email, subject: `Your order from ${S.settings.studio.name}`, body: `Hi ${String(o.name || 'there').split(' ')[0]},\n\nThank you. Here is your order:\n\n${o.lines.map(l => `${l.qty} × ${l.name}${l.itemName ? ' (' + l.itemName + ')' : ''}: ${money(l.cents * l.qty / 100)}`).join('\n')}${o.discount ? `\nDiscount (${o.code}): -${money(o.discount / 100)}` : ''}\nTotal: ${money(o.total / 100)}\n\nSee it, and download anything digital, here:\n${o.url}` }, { auto: true }); }
+  if (p) { log(p, 'payment', `Gallery order paid: ${money(o.total / 100)} by ${o.name || o.email}`); if (mailOn('order')) sendEmail(p, { to: o.email, subject: `Your order from ${S.settings.studio.name}`, body: `Hi ${String(o.name || 'there').split(' ')[0]},\n\nThank you. Here is your order:\n\n${o.lines.map(l => `${l.qty} × ${l.name}${l.itemName ? ' (' + l.itemName + ')' : ''}: ${money(l.cents * l.qty / 100)}`).join('\n')}${o.post ? `\nShipping: ${money(o.post / 100)}` : ''}${o.discount ? `\nDiscount (${o.code}): -${money(o.discount / 100)}` : ''}\nTotal: ${money(o.total / 100)}\n\nSee it, and download anything digital, here:\n${o.url}` }, { auto: true }); }
 }
 // d.items is the list of this gallery's photos (id to file name), read from the database by the server just before this runs.
 function orderCreate(d) {
@@ -3725,15 +3757,17 @@ function orderCreate(d) {
     if (!whole && pr.kind !== 'other' && !d.items[item]) return { error: 'A photo in your cart is no longer in this gallery. Remove it and try again.' }; const key = pr.id + '|' + item; if (seen.has(key)) continue; seen.add(key);
     lines.push({ productId: pr.id, name: pr.name, kind: pr.kind, cents: pr.cents, qty, itemId: pr.kind === 'other' ? '' : item, itemName: item && d.items[item] ? str(d.items[item], 140) : '' });
   }
-  if (!lines.length) return { error: 'Your cart is empty.' }; const subtotal = lines.reduce((n, l) => n + l.cents * l.qty, 0), code = storeCode(d.code, subtotal); if (code.error) return { error: code.error };
-  const o = { id: uid('or'), token: str(d.token, 60), galleryId: str(d.galleryId, 40), gallery: str(d.gallery, 120), projectId: proj(d.projectId) ? d.projectId : '', email: str(d.email, 254), name: str(d.name, 80), lines, subtotal, discount: code.off, code: code.label || '', coupon: code.coupon || '', gift: code.gift || '', total: subtotal - code.off, status: 'pending', created: nowISO(), url: str(d.url, 400) };
+  if (!lines.length) return { error: 'Your cart is empty.' }; const subtotal = lines.reduce((n, l) => n + l.cents * l.qty, 0), phys = lines.some(physical), pc = postCfg(), allow = shipTo(), to = !phys ? '' : allow.includes(d.to) ? d.to : allow.length === 1 ? allow[0] : '';
+  if (phys && pc.on && !to) return { error: 'Choose the country to ship to.' }; const post = phys && pc.on ? (to === pc.home ? pc.in : pc.out) : 0, code = storeCode(d.code, subtotal, post); if (code.error) return { error: code.error };
+  const total = subtotal + post - code.off; let addr = null; if (phys && !total) { if (!d.addr) return { address: true, to: pc.on ? to : '' }; addr = addrOf(d.addr, pc.on ? to : ''); if (addr.error) return { error: addr.error, address: true, to: pc.on ? to : '' }; }
+  const o = { id: uid('or'), token: str(d.token, 60), galleryId: str(d.galleryId, 40), gallery: str(d.gallery, 120), projectId: proj(d.projectId) ? d.projectId : '', email: str(d.email, 254), name: str(d.name, 80), lines, subtotal, discount: code.off, code: code.label || '', coupon: code.coupon || '', gift: code.gift || '', ...(post ? { post } : {}), total, status: 'pending', created: nowISO(), url: str(d.url, 400) };
   (S.orders = S.orders || []).push(o); if (S.orders.length > 3000) S.orders.splice(0, S.orders.length - 3000);
-  if (o.total === 0) orderSettle(o, 'No payment needed', null);
-  return { id: o.id, token: o.token, total: o.total, paid: o.status === 'paid', print: lines.some(l => l.kind === 'print' || l.kind === 'other'), label: `${S.settings.studio.name}: order from ${o.gallery}`, currency: face.currency };
+  if (o.total === 0) orderSettle(o, 'No payment needed', addr);
+  return { id: o.id, token: o.token, total: o.total, paid: o.status === 'paid', print: phys, ship: phys && pc.on ? [to] : allow, post: Math.min(post, total), label: `${S.settings.studio.name}: order from ${o.gallery}`, currency: face.currency };
 }
 // A film in a gallery that the client pays to unlock. d.cents is that film's own price, read from the database by the server just before this runs.
 function filmOrder(d) {
-  const cents = Math.round(Number(d.cents)); if (!(cents > 0)) return { error: 'That film is not for sale.' }; const name = 'Film: ' + str(d.itemName, 120);
+  const cents = centsR(Number(d.cents)); if (!(cents > 0)) return { error: 'That film is not for sale.' }; const name = 'Film: ' + str(d.itemName, 120);
   const o = { id: uid('or'), token: str(d.token, 60), galleryId: str(d.galleryId, 40), gallery: str(d.gallery, 120), projectId: proj(d.projectId) ? d.projectId : '', email: str(d.email, 254), name: str(d.name, 80), lines: [{ productId: 'film', name, kind: 'film', cents, qty: 1, itemId: str(d.itemId, 40), itemName: '' }], subtotal: cents, discount: 0, code: '', coupon: '', gift: '', total: cents, status: 'pending', created: nowISO(), url: str(d.url, 400) };
   (S.orders = S.orders || []).push(o); if (S.orders.length > 3000) S.orders.splice(0, S.orders.length - 3000);
   return { id: o.id, token: o.token, total: o.total, paid: false, print: false, label: `${S.settings.studio.name}: ${name}`, currency: (S.settings.currency || 'USD').toLowerCase() };
@@ -3746,7 +3780,7 @@ function orderPaid(d) {
   const a = d.ship || null, ship = a ? { name: str(a.name, 120), line1: str(a.line1, 160), line2: str(a.line2, 160), city: str(a.city, 80), state: str(a.state, 80), zip: str(a.zip, 20), country: str(a.country, 4) } : null; orderSettle(o, d.ref, ship && ship.line1 ? ship : null); return 'paid';
 }
 const orderByToken = (gid, tok) => (S.orders || []).find(x => x.token && x.token === tok && x.galleryId === gid);
-function orderView(d) { const o = orderByToken(d.galleryId, d.token); return o ? { status: o.status, total: money(o.total / 100), discount: o.discount ? money(o.discount / 100) : '', code: o.code, lines: o.lines.map(l => ({ name: l.name, kind: l.kind, qty: l.qty, itemId: l.itemId, itemName: l.itemName, price: money(l.cents * l.qty / 100) })) } : null; }
+function orderView(d) { const o = orderByToken(d.galleryId, d.token); return o ? { status: o.status, total: money(o.total / 100), post: o.post ? money(o.post / 100) : '', discount: o.discount ? money(o.discount / 100) : '', code: o.code, lines: o.lines.map(l => ({ name: l.name, kind: l.kind, qty: l.qty, itemId: l.itemId, itemName: l.itemName, price: money(l.cents * l.qty / 100) })) } : null; }
 // What a paid order lets its buyer download: 'all', a list of photo ids, or nothing.
 function orderAllows(d) { const o = orderByToken(d.galleryId, d.token); if (!o || (o.status !== 'paid' && o.status !== 'fulfilled')) return null; if (o.lines.some(l => l.kind === 'digital-all')) return 'all'; const ids = o.lines.filter(l => l.kind === 'digital' && l.itemId).map(l => l.itemId); return ids.length ? ids : null; }
 // A reminder to someone who left things in their cart, through the normal email queue.
@@ -3792,7 +3826,7 @@ function formTalkView(f) {
 function publicFormView(token) {
   const f = formByToken(token); if (!f) return null; const fst = formStyleNow(f);
   return { lookup: (f.spam || {}).check === false ? '' : ((f.fields.find(fl => fl.map === 'contact.phone') || {}).id || ''), studio: S.settings.studio.name, tags: formListOnly(f) ? Object.assign(pubTags() || {}, { metaLead: false }) : pubTags(), look: clientLook(), form: { id: f.id, kind: f.kind, name: f.name, intro: f.intro || '', thanks: f.thanks || '', thanksBody: f.thanksBody || '', redirect: /^https?:\/\//i.test(f.redirect || '') ? f.redirect : '', early: !!f.early, partAt: f.early ? str(f.partAt, 60) : '', pickDate: !!f.pickDate, flow: f.flow === 'steps' ? 'steps' : '', booking: formBooking(f), style: fst, ...formTalkView(f), fonts: myFonts().filter(m => Object.keys(fst).some(k => /font$/i.test(k) && fst[k] === m.name)), css: str(f.css, 20000), code: str(f.code, 20000),
-    cur: moneySign(), showPrices: f.showPrices !== false, fields: f.fields.map(fl => fl.type === 'calc' ? { id: fl.id, type: 'calc', label: '', fmt: fl.fmt === 'num' ? 'num' : '', options: [], logic: [], calc: { zero: !!(fl.calc || {}).zero, parts: ((fl.calc || {}).parts || []).slice(0, 12).map(x => ({ op: str(x.op, 1), k: x.k === 'n' ? 'n' : 'f', f: str(x.f, 60), n: x.k === 'n' ? Number(x.n) || 0 : 0 })) } } : ({ ...(fl.num ? { num: true, vals: (fl.vals || []).slice(0, 100).map(n => n === '' || n == null || !isFinite(Number(n)) ? '' : Number(n)) } : {}), maxMB: Number(fl.maxMB) || 0, priced: !!fl.priced && f.showPrices !== false, prices: fl.priced && f.showPrices !== false ? (fl.prices || []).slice(0, 100).map(n => Number(n) || 0) : [], id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', optStyle: str(fl.optStyle, 10), optCols: Number(fl.optCols) || 0, btn: str(fl.btn, 40), text: fl.text || '', day: fl.type === 'date' && fl.map === 'project.eventDate', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
+    cur: moneySign(), whole: curWhole(), showPrices: f.showPrices !== false, fields: f.fields.map(fl => fl.type === 'calc' ? { id: fl.id, type: 'calc', label: '', fmt: fl.fmt === 'num' ? 'num' : '', options: [], logic: [], calc: { zero: !!(fl.calc || {}).zero, parts: ((fl.calc || {}).parts || []).slice(0, 12).map(x => ({ op: str(x.op, 1), k: x.k === 'n' ? 'n' : 'f', f: str(x.f, 60), n: x.k === 'n' ? Number(x.n) || 0 : 0 })) } } : ({ ...(fl.num ? { num: true, vals: (fl.vals || []).slice(0, 100).map(n => n === '' || n == null || !isFinite(Number(n)) ? '' : Number(n)) } : {}), maxMB: Number(fl.maxMB) || 0, priced: !!fl.priced && f.showPrices !== false, prices: fl.priced && f.showPrices !== false ? (fl.prices || []).slice(0, 100).map(n => Number(n) || 0) : [], id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', optStyle: str(fl.optStyle, 10), optCols: Number(fl.optCols) || 0, btn: str(fl.btn, 40), text: fl.text || '', day: fl.type === 'date' && fl.map === 'project.eventDate', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
     // Rules that end the form go to the page so it can stop before anything is sent. Rules that only choose where to go afterwards stay here.
     rules: (f.rules || []).filter(r => r && (r.then === 'end' || r.then === 'page')).slice(0, 20).map(r => ({ then: r.then, to: r.then === 'page' ? Number(r.to) || 0 : 0, any: !!r.any, when: (r.when || []).slice(0, 8).map(c => ({ f: str(c.f, 60), op: str(c.op, 10), v: str(c.v, 200) })), msg: str(r.msg, 600), url: /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) } };
 }
@@ -4049,22 +4083,22 @@ function payable(token, invoiceId, partId) {
   const by = propLive(q) ? propEndMs(q) : 0;   // the checkout page closes with the proposal
   // Whoever starts the payment is noted on it, so a payment a relative makes is shown as theirs once it arrives.
   const fg = (fullByToken(token) || {}).g || null; if (x || fg) part.payBy = x ? x.py.name : fg.name; else delete part.payBy;
-  if (x) return { by, projectId: p.id, invoiceId: inv.id, partId: part.id, amount: part.amount, currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${part.label} (${inv.number})`, email: x.py.email, token: x.py.token, payer: true, acct: str(p.stripeAcct, 40) };
-  return { by, projectId: p.id, invoiceId: inv.id, partId: part.id, amount: part.amount, currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${part.label} (${inv.number})`, email: (fg && fg.email) || contactOf(p).email, token: fg ? fg.token : p.portalToken, acct: str(p.stripeAcct, 40), must: !!inv.autopayMust && inv.schedule.filter(x => !x.paidAt).length > 1 && !(p.autopay && p.autopay.on) };
+  if (x) return { takes: ['stripe', 'paypal', 'square'].filter(payTakes), by, projectId: p.id, invoiceId: inv.id, partId: part.id, amount: r2(part.amount), currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${part.label} (${inv.number})`, email: x.py.email, token: x.py.token, payer: true, acct: str(p.stripeAcct, 40) };
+  return { takes: ['stripe', 'paypal', 'square'].filter(payTakes), by, projectId: p.id, invoiceId: inv.id, partId: part.id, amount: r2(part.amount), currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${part.label} (${inv.number})`, email: (fg && fg.email) || contactOf(p).email, token: fg ? fg.token : p.portalToken, acct: str(p.stripeAcct, 40), must: !!inv.autopayMust && inv.schedule.filter(x => !x.paidAt).length > 1 && !(p.autopay && p.autopay.on) };
 }
-/* A tip is the one amount a client chooses. The server sets the limits (whole cents, $1 to $5,000, tips switched on and
+/* A tip is the one amount a client chooses. The server sets the limits (cents, tipMin to tipMax, tips switched on and
    offered at this moment: tipNow in engine.js) and what is written down later is an amount Stripe says it collected, never a number from the page. */
-const TIP_MIN = 100, TIP_MAX = 500000;
+const tipCents = n => Number.isInteger(n) && tipFits(n / 100) && centsR(n) === n;
 function tipable(token, cents, invoiceId, partId) {
   const p = projectByToken(token), n = Number(cents), c = tipCfg(); if (!p || !c.on || c.mode !== 'card') return null;
-  if (!Number.isInteger(n) || n < TIP_MIN || n > TIP_MAX) return null;
+  if (!tipCents(n)) return null;
   const inv = invoiceId ? S.invoices.find(x => x.id === invoiceId && x.projectId === p.id) : null, part = inv ? inv.schedule.find(x => x.id === partId && !x.paidAt) : null;
   // Beside a payment, or on its own. Someone whose card is charged automatically can add one on its own whenever a payment is.
   if (!(part ? tipNow(p, inv, part) || tipNow(p) : tipNow(p) || (p.autopay && p.autopay.on && S.invoices.some(i => i.projectId === p.id && i.status !== 'draft' && i.schedule.some(x => !x.paidAt && i.schedule.find(y => !y.paidAt) === x && tipNow(p, i, x)))))) return null;
   return { projectId: p.id, amount: n, currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: tip`, email: ((fullByToken(token) || {}).g || {}).email || contactOf(p).email, acct: str(p.stripeAcct, 40) };
 }
 function tipPaid(projectId, cents, ref) {
-  const p = proj(projectId), n = Number(cents), r = str(ref, 80); if (!p || !r || !Number.isInteger(n) || n < TIP_MIN || n > TIP_MAX) return 'ignored';
+  const p = proj(projectId), n = Number(cents), r = str(ref, 80); if (!p || !r || !Number.isInteger(n) || n < 1) return 'ignored';
   p.tips = p.tips || []; if (p.tips.some(t => t.ref === r)) return 'already';
   p.tips.push({ id: uid('tip'), amount: n / 100, at: new Date().toISOString(), ref: r });
   log(p, 'payment', `Tip of ${money(n / 100)} received`); emit('tip.received', p, { amount: n / 100 }); return 'tip';
@@ -4073,7 +4107,7 @@ function markPaid(invoiceId, partId, amountCents, method, ref) {
   const inv = S.invoices.find(x => x.id === invoiceId); if (!inv) return 'missing';
   const part = inv.schedule.find(x => x.id === partId); if (!part) return 'missing'; if (part.paidAt) return 'already';
   // They opened the payment page before a late fee was added (or taken off) and paid what it said then. That is what they owed when they started.
-  const cents = Number(amountCents), is = n => Math.round(n * 100) === cents; if (part.lateFee && is(part.amount - part.lateFee.amount)) lateFeeOff(inv, part.id, 'they started paying before it was added');
+  const cents = Number(amountCents), is = n => Math.round(r2(n) * 100) === cents; if (part.lateFee && is(part.amount - part.lateFee.amount)) lateFeeOff(inv, part.id, 'they started paying before it was added');
   else if (part.feeWas && is(part.amount + part.feeWas)) { part.lateFee = { amount: part.feeWas, at: nowISO(), how: 'paid' }; part.amount = r2(part.amount + part.feeWas); delete part.feeOff; delete part.feeWas; }
   if (!is(part.amount)) return 'amount';
   payPart(inv, part.id, { method: str(method, 60), ref: str(ref, 80) }); return 'paid';
@@ -4098,7 +4132,7 @@ function autopayDue() {
   if (autoPaused()) return [];
   const td = today(), now = nowISO(), out = [];
   S.invoices.forEach(inv => { const p = proj(inv.projectId); if (!p || p.status !== 'active' || awayInv(p, inv) || !p.autopay || !p.autopay.on || inv.status === 'draft' || invShut(inv) || invNoCard(inv)) return;
-    inv.schedule.forEach(x => { if (!x.paidAt && !x.apSkip && x.due && x.due <= td && x.apTry !== td && (x.apFails || 0) < 3 && !(x.apWait && x.apWait > now)) out.push({ projectId: p.id, invoiceId: inv.id, partId: x.id, attempt: x.apFails || 0, amount: Math.round(x.amount * 100), currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${x.label} (${inv.number})`, card: p.autopay.card }); }); });
+    inv.schedule.forEach(x => { if (!x.paidAt && !x.apSkip && x.due && x.due <= td && x.apTry !== td && (x.apFails || 0) < 3 && !(x.apWait && x.apWait > now)) out.push({ projectId: p.id, invoiceId: inv.id, partId: x.id, attempt: x.apFails || 0, amount: Math.round(r2(x.amount) * 100), currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${x.label} (${inv.number})`, card: p.autopay.card }); }); });
   return out;
 }
 function autopayResult(d, outcome, why) {
@@ -4793,7 +4827,7 @@ function mcpCall(a) {
   const P = id => proj(str(id, 60));
   if (name === 'pipeline_summary') {
     const live = S.projects.filter(p => p.status === 'active');
-    return { studio: S.settings.studio.name, currency: S.settings.studio.currency || 'USD', today: td,
+    return { studio: S.settings.studio.name, currency: curNow(), today: td,
       stages: stagesOn().map(s => { const ps = live.filter(p => p.stage === s.id); const on = s.only ? live.filter(p => keptStage(p, s.only) === s.id) : []; return Object.assign({ stage: s.name, count: ps.length, value: ps.reduce((n, p) => n + projMoney(p).count, 0) }, s.only ? { pipeline: ((S.settings.pipelines || []).find(x => x.id === s.only) || {}).name || '' } : {}, on.length ? { closed_here_now_in_another_pipeline: on.length, their_value: on.reduce((n, p) => n + projMoney(p).count, 0) } : {}); }),
       owed: live.reduce((n, p) => { const m = projMoney(p); return n + (m.est ? 0 : m.balance); }, 0), new_leads_30_days: S.projects.filter(p => leadDated(p) && String(p.created || '').slice(0, 10) >= addDays(td, -30)).length,
       open_tasks: S.tasks.filter(t => !t.done && !t.hidden).length, overdue_tasks: S.tasks.filter(t => !t.done && !t.hidden && t.due && t.due < td).length };
@@ -4964,7 +4998,7 @@ function refundAsk(a) {
   if (!/stripe/i.test(part.method || '') || !/^(pi|cs|ch)_/.test(part.ref || '')) return { error: 'This payment did not come through Stripe here, so it cannot be refunded from Elevate. Refund it where it was paid, then record it.' };
   const n = r2(Number(a.amount) || 0), left = refundLeft(part); if (!(n > 0)) return { error: 'Type how much to give back.' }; if (n > left + 0.004) return { error: `Only ${money(left)} of this payment is left to give back.` };
   if (a.left != null && Math.abs(Number(a.left) - left) > 0.004) return { error: 'This payment was refunded somewhere else in the meantime. Open it again to see what is left.' };
-  return { ref: part.ref, cents: Math.round(n * 100), amount: n, nth: (part.refunds || []).length, acct: (proj(inv.projectId) || {}).stripeAcct || '' };
+  return { currency: curNow(), ref: part.ref, cents: Math.round(n * 100), amount: n, nth: (part.refunds || []).length, acct: (proj(inv.projectId) || {}).stripeAcct || '' };
 }
 
   var PORTAL_BASE = __h.base, STUDIO_SLUG = __h.slug, STUDIO_ID = __h.id; var mkToken = () => __h.mk(); save = () => {}; var toast = () => {};
@@ -4982,6 +5016,7 @@ function refundAsk(a) {
     "(m => (m && m.fk && (m.files || []).some(f => f.id === a.id) ? { fk: m.fk, pid: m.projectId } : null))(S.messages.find(m => m.id === a.mid))": function (a) { return ((m => (m && m.fk && (m.files || []).some(f => f.id === a.id) ? { fk: m.fk, pid: m.projectId } : null))(S.messages.find(m => m.id === a.mid))); },
     "(m => { if (m) { m.status = a.status; m.error = a.error; if (a.mid) m.mid = a.mid; m.tried = nowISO(); if (a.status === 'sent') m.ts = nowISO(); if (a.status === 'failed') { m.tries = (m.tries || 0) + 1; const p = m.projectId && proj(m.projectId); if (p) log(p, 'email', 'Email did not go out: ' + m.subject); } } })(S.messages.find(m => m.id === a.id))": function (a) { return ((m => { if (m) { m.status = a.status; m.error = a.error; if (a.mid) m.mid = a.mid; m.tried = nowISO(); if (a.status === 'sent') m.ts = nowISO(); if (a.status === 'failed') { m.tries = (m.tries || 0) + 1; const p = m.projectId && proj(m.projectId); if (p) log(p, 'email', 'Email did not go out: ' + m.subject); } } })(S.messages.find(m => m.id === a.id))); },
     "(p => { if (p && p.autopay) p.autopay.on = false; })(proj(a))": function (a) { return ((p => { if (p && p.autopay) p.autopay.on = false; })(proj(a))); },
+    "({ clients: S.projects.filter(p => !p.sample && p.status !== 'books').length, invoices: S.invoices.filter(i => !i.sample && i.status !== 'draft').length, signed: S.contracts.filter(c => !c.sample && c.status === 'signed').length, calls: S.appts.filter(a => a.status !== 'cancelled' && a.date >= today()).length })": function (a) { return (({ clients: S.projects.filter(p => !p.sample && p.status !== 'books').length, invoices: S.invoices.filter(i => !i.sample && i.status !== 'draft').length, signed: S.contracts.filter(c => !c.sample && c.status === 'signed').length, calls: S.appts.filter(a => a.status !== 'cancelled' && a.date >= today()).length })); },
     "({ currency: S.settings.currency || 'USD', lines: moneyLines(true) })": function (a) { return (({ currency: S.settings.currency || 'USD', lines: moneyLines(true) })); },
     "({ e: (S.settings.alerts || {}).byEmail !== false, p: (S.settings.alerts || {}).byPush !== false })": function (a) { return (({ e: (S.settings.alerts || {}).byEmail !== false, p: (S.settings.alerts || {}).byPush !== false })); },
     "({ name: S.settings.studio.name })": function (a) { return (({ name: S.settings.studio.name })); },
@@ -5116,6 +5151,7 @@ function refundAsk(a) {
     "textDone(a)": function (a) { return (textDone(a)); },
     "textsOut()": function (a) { return (textsOut()); },
     "tipPaid(a.p, a.amount, a.ref)": function (a) { return (tipPaid(a.p, a.amount, a.ref)); },
+    "tipSay()": function (a) { return (tipSay()); },
     "tipable(a.t, a.c)": function (a) { return (tipable(a.t, a.c)); },
     "tipable(a.t, a.c, a.i, a.p)": function (a) { return (tipable(a.t, a.c, a.i, a.p)); },
     "unsubscribeOp(a)": function (a) { return (unsubscribeOp(a)); },

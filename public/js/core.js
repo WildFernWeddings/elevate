@@ -57,7 +57,29 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const uid = (p = 'x') => p + Math.random().toString(36).slice(2, 9);
 const endDot = s => { s = String(s == null ? '' : s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };   // ends a sentence with a name such as "Smith Co." without a second period
 const clone = o => JSON.parse(JSON.stringify(o));
-const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const r2n = n => Math.round((Number(n) || 0) * 100) / 100;
+/* ---------- currencies ----------
+   Every amount is kept as a plain number in the studio's own currency (S.settings.currency). Inside Elevate "cents" always means that number times 100, in every
+   currency; only the payment services are told something else (stripeOut and stripeIn in worker.js). CUR_WHOLE has no smaller unit, so r2, which rounds
+   every amount of money, rounds those to whole numbers. Use r2n for a number that is not the studio's money. */
+const CUR_TOP = ['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'NZD', 'CHF', 'ZAR', 'MXN', 'SGD', 'JPY'];
+const CUR_ALL = 'AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BHD BIF BMD BND BOB BRL BSD BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CVE CZK DJF DKK DOP DZD EGP ETB EUR FJD FKP GBP GEL GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SEK SGD SHP SLE SOS SRD SZL THB TJS TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VND VUV WST XAF XCD XOF XPF YER ZAR ZMW'.split(' ');
+const CUR_WHOLE = ['BIF', 'CLP', 'DJF', 'GNF', 'HUF', 'ISK', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'TWD', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'];
+const curOk = c => CUR_ALL.includes(c), curNow = () => { const c = S && S.settings && S.settings.currency; return curOk(c) ? c : 'USD'; }, curWhole = () => CUR_WHOLE.includes(curNow());
+// Roughly how many of this currency make one dollar, to the nearest 1, 10, 100... Only for limits and suggested amounts (tips, late fees), never for a price.
+const CUR_SIZE = { 10: 'CNY CZK DKK DOP EGP ETB GTQ HKD HNL MAD MDL MOP MUR MVR MXN NAD NIO NOK BWP SCR SEK SRD SZL LSL THB TWD TRY UAH UYU ZAR ZMW'.split(' '), 100: 'AFN ALL AMD BDT CVE DJF DZD GMD GYD HTG HUF INR ISK JMD JPY KES KGS KMF KZT LKR LRD MKD MZN NPR PHP PKR RSD RUB VUV XPF YER'.split(' '), 1000: 'AOA ARS BIF CDF CLP COP CRC KHR KRW MGA MMK MNT MWK NGN PYG RWF SOS TZS UGX XAF XOF'.split(' '), 10000: 'GNF IDR LAK LBP UZS VND'.split(' ') };
+const curSize = () => { const c = curNow(), k = Object.keys(CUR_SIZE).find(x => CUR_SIZE[x].includes(c)); return Number(k) || 1; };
+// PayPal and Square take fewer currencies than Stripe. A button is never shown for one they would refuse.
+const CUR_PAY = { paypal: 'AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF ILS JPY MXN MYR NOK NZD PHP PLN SEK SGD THB TWD USD'.split(' '), square: ['AUD', 'CAD', 'EUR', 'GBP', 'JPY', 'USD'] };
+const payTakes = k => !CUR_PAY[k] || CUR_PAY[k].includes(curNow());
+/* Where the gallery store sends prints: S.settings.store.ship is a list of country codes, or 'all'. Until the owner chooses, it is the country the currency belongs to.
+   LANDS is what Stripe's checkout can ask an address for. Stripe takes none for AS CC CU CX FM HM IR KP MH MP NF PW SY UM VI, and SD only on newer accounts. */
+const LANDS = 'AD AE AF AG AI AL AM AO AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TC TD TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW'.split(' ');
+const LAND_EU = 'AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '), LAND_EURO = LAND_EU.filter(c => !['CZ', 'DK', 'HU', 'PL', 'RO', 'SE'].includes(c));
+const LAND_X = { EUR: LAND_EURO, XOF: 'BF BJ CI GW ML NE SN TG'.split(' '), XAF: 'CF CG CM GA GQ TD'.split(' '), XCD: 'AG AI DM GD KN LC MS VC'.split(' '), XPF: ['NC', 'PF', 'WF'] };
+function landHome() { const c = curNow(), one = c.slice(0, 2); return LAND_X[c] || (LANDS.includes(one) ? [one] : ['US']); }   // a currency code starts with its country's code
+function shipTo() { const v = ((S.settings || {}).store || {}).ship; if (v === 'all') return LANDS; const l = Array.isArray(v) ? v.filter(c => LANDS.includes(c)) : []; return l.length ? l : landHome(); }
+const r2 = n => (curWhole() ? Math.round(Number(n) || 0) : r2n(n));
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => ymd(new Date());
@@ -186,7 +208,7 @@ function ago(iso) {
 }
 function dur(mins) { if (mins == null) return '—'; if (mins < 60) return Math.round(mins) + ' min'; if (mins < 1440) return (mins / 60).toFixed(mins < 600 ? 1 : 0) + ' hr'; return (mins / 1440).toFixed(1) + ' days'; }
 function money(n) {
-  const v = Number(n) || 0; const whole = Math.abs(Math.round(v * 100) % 100) === 0;
+  const v = Number(n) || 0; const whole = curWhole() || Math.abs(Math.round(v * 100) % 100) === 0;
   try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: S.settings.currency || 'USD', minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 }).format(v); }
   catch (e) { return '$' + v.toFixed(whole ? 0 : 2); }
 }

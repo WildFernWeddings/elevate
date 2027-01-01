@@ -150,7 +150,7 @@ export function mountGalleries(app, d) {
   app.post('/api/galleries/:id/items/:item/info', auth, staff, sameSite, wrap(async (req, res) => {
     const g = await mine(req, req.params.id), b = req.body || {}, it = (await q('select * from gallery_items where id=$1 and gallery_id=$2', [String(req.params.item), g.id]))[0]; if (!it) throw new HttpError(404, 'That file was not found.'); const set = {};
     if (typeof b.title === 'string') set.title = cut(b.title, 80);
-    if (b.price != null) { const c = Math.round(Number(b.price) * 100); if (!(c >= 0 && c <= 5e6)) throw new HttpError(400, 'A price is between 0 and 50,000.'); if (it.kind !== 'video' && c) throw new HttpError(400, 'Only a film can have a price to unlock.'); set.price = c; if (!c) set.paid = 0; }
+    if (b.price != null) { const c = Math.round(Number(b.price) * 100); if (!(c >= 0 && c <= 5e10)) throw new HttpError(400, 'That price is too high.'); if (it.kind !== 'video' && c) throw new HttpError(400, 'Only a film can have a price to unlock.'); set.price = c; if (!c) set.paid = 0; }
     if (b.stills != null && it.kind === 'video') set.stills = Math.max(0, Math.min(STILLS, Math.round(Number(b.stills) || 0)));
     if (typeof b.paid === 'boolean') set.paid = b.paid ? 1 : 0;
     if (b.w != null && b.h != null) { set.w = Math.max(0, Math.min(60000, Math.round(Number(b.w) || 0))); set.h = Math.max(0, Math.min(60000, Math.round(Number(b.h) || 0))); }
@@ -304,8 +304,8 @@ export function mountGalleries(app, d) {
   app.post('/api/public/gallery/:token/order', limit('gorder', 20, 6e5), wrap(async (req, res) => {
     const { g } = await open(req, true), email = who(req), b = req.body || {}; if (!design(g.design).sell || g.proof) throw new HttpError(400, 'The store is closed.');
     const items = Object.fromEntries((await q("select id, name from gallery_items where gallery_id=$1 and ready=1 and kind='photo'", [g.id])).map(r => [r.id, r.name])), base = await home(g.studio_id, baseUrl(req)), token = 'o' + rid(24).replace(/[^A-Za-z0-9]/g, '').padEnd(20, '0'), v = (await q('select name from gallery_visitors where gallery_id=$1 and email=$2', [g.id, email]))[0] || {};
-    const back = `${base}/g/${g.token}?order=${token}`, o = await shop.create(g.studio_id, baseUrl(req), { galleryId: g.id, gallery: g.name, projectId: g.project_id, email, name: cut(b.name, 80) || v.name || '', lines: b.lines, code: cut(b.code, 30), items, token, url: back });
-    if (!o || o.error) throw new HttpError(400, (o && o.error) || 'That order could not be made.'); await cartSave(g, email, 0, base);
+    const back = `${base}/g/${g.token}?order=${token}`, o = await shop.create(g.studio_id, baseUrl(req), { galleryId: g.id, gallery: g.name, projectId: g.project_id, email, name: cut(b.name, 80) || v.name || '', lines: b.lines, code: cut(b.code, 30), to: cut(b.to, 2), addr: b.addr && typeof b.addr === 'object' ? b.addr : null, items, token, url: back });
+    if (o && o.address) return res.json({ address: true, to: o.to || '', error: o.error || '' }); if (!o || o.error) throw new HttpError(400, (o && o.error) || 'That order could not be made.'); await cartSave(g, email, 0, base);
     if (o.paid) return res.json({ order: token }); res.json({ url: await shop.checkout(g.studio_id, Object.assign(o, { email, back, cancel: `${base}/g/${g.token}` })) });
   }));
   app.post('/api/public/gallery/:token/order/confirm', limit('pay', 20, 6e5), wrap(async (req, res) => {

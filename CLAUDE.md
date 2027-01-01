@@ -1572,6 +1572,35 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
 - Automatic emails (reminders, receipts) still go to the client only.
 
+## 3.52.0: shipping prices, and an address for free orders
+
+- `settings.store.post = { home, in, out }`, one price per order. `orderCreate` works it out (`postCfg`); the page only shows it. The client picks the country in the cart, and
+  Stripe's checkout is then limited to that one country, so nobody can pay the home price and type an address abroad. Stripe gets it as its own line, `Shipping`.
+- A coupon is for the products only. A gift card is money, so it pays for shipping too. `order.post` is the shipping in the total, in cents.
+- An order with something to send and nothing to pay: `orderCreate` answers `{ address: true }` and saves nothing until the page sends `addr` (`addrOf` checks it).
+
+## 3.51.0: where the store ships
+
+- `settings.store.ship`: a list of country codes, or `'all'`. Not chosen yet: the country of the currency (`landHome` in core.js), so it follows a change of currency.
+  `shipTo()` is the one place that answers it. `LANDS` leaves out what Stripe's checkout refuses; one refused code makes Stripe turn the whole checkout down.
+
+## 3.50.0: every currency
+
+- The list and the rules are in `core.js` (`CUR_ALL`, `CUR_WHOLE`, `CUR_SIZE`, `CUR_PAY`). `r2` rounds money the way the studio's currency allows (whole numbers for the yen);
+  `r2n` is the plain one, for numbers that are not the studio's money (storage cost, a percent).
+- Inside Elevate "cents" is always the number times 100. **Only `stripeOut`/`stripeIn` (and the PayPal and Square ones beside them in worker.js) know what a service wants.**
+  A new call that sends or reads an amount has to go through them, or a client in yen pays 100 times too much. Reading back uses the currency Stripe reports.
+- `curSize()` scales limits and suggestions (tips, late fees, the starter store). Never use it on a price.
+- PayPal and Square take fewer currencies (`payTakes`): their button is hidden and the server refuses. Changing currency converts nothing; with open payments the owner is asked (`curAsk`).
+
+## 3.49.0: deleting a business, and archived clients
+
+- `/api/brands/:id/delete`: owner only, name typed, never the only business they own. `bizWipe` is one batch over every table with a `studio_id` (`BIZ_TABLES`) and the
+  tables that hang off them. **A new table has to be added there.** `meta` gets `gone:<id>` and `bizSweep` (at once, then every minute for 15 minutes) clears the files,
+  which sit under `<studio id>/` and `team/<studio id>/` in the storage. Keep new files under one of those. No connected assistant can delete a business; keep it that way.
+- `p.arch` (the import's id): the old CRM had them archived. They stay out of Finish your switch and are never counted as still paying, but `p.away` stays, so nothing bills them.
+- Refer friends is in the top bar for the owner (`referOn`).
+
 ## 3.48.0: screens that fill the window
 
 - `openModal(title, body, { full: true })` fills the screen: the switching screens, the check before an import, Finish your switch and "What else will you use?". Start the
