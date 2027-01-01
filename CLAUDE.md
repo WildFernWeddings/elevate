@@ -1572,6 +1572,24 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
 - Automatic emails (reminders, receipts) still go to the client only.
 
+## 3.48.0: screens that fill the window
+
+- `openModal(title, body, { full: true })` fills the screen: the switching screens, the check before an import, Finish your switch and "What else will you use?". Start the
+  body with `.fs-page`, put a `.fs-h` heading first and end with `.modal-foot`, which becomes the bar at the bottom. Colors, type and corners come from the look: never write a color in.
+- `SWF` in `switch.js` holds the chosen files until "Check and continue" (`slot` is one place per file the guide asks for, `more` the rest). `swAdd` puts them there, `sw.go` starts `impMany`.
+- A file in the Archived card is marked `swArch`, so its people come in as past work whatever the file is called. A file is never put in that card by itself unless its name says archived.
+
+## 3.47.0: the name emails come from
+
+- `settings.email.fromName` is the sender name on every email to clients, the email list and contractors, and on test emails. Empty means the business name. `mailFrom()` (engine.js) gives it to the server and `mailName` cleans it. Emails to the studio itself (alerts, sign-in, password) keep the business name.
+
+## 3.46.0: the signature on list emails
+
+- `campaigns[].sig` (a sequence or a campaign) adds the studio's signature to list emails; `step.noSig` leaves one email of a sequence out. Sequences from before 3.46.0 have no `sig` and go out as they always did. New ones start with it on.
+- `listSigned(body)` (engine.js, used by the server and by "Send me a test") adds it once. Lines at the very end that the signature already says (the name, the same link) make room for it. `sendEmail` is separate and unchanged. An email that ends in "Sent from my iPhone" gets none.
+- `{foot}` on a line of its own marks where the address and unsubscribe link start. `emailHtml` lays them out apart, otherwise a `{side}` or `{mid}` signature would swallow them.
+- A wait in a sequence can be part of a day (0.25 is six hours). The editor keeps it.
+
 ## 3.45.0: answers in the emails, quiet forms, list-only forms, and who updates first
 
 - **Answers in the studio's email**: `ownerAlerts` finds the form by `data.fid` and adds `formAnswerRows`. That function takes brackets and stars out of what people typed, so an answer can never become a link. Keep it that way.

@@ -644,6 +644,16 @@ ACT['help.tour'] = () => { V.tutQ = ''; V.tutG = ''; welcomeTour(false); };
 ACT['help.find'] = d => { $('#search-pop')?.classList.add('hide'); V.tutQ = ''; V.tutG = ''; welcomeTour(false, d.id, d.part); };
 /* What changed: after an update, one small note with a button. Newest first; a few plain lines each. */
 const WHATS_NEW = [
+  ['3.48.0', [
+    ['A new look for moving in', 'Move to Elevate fills the screen now. Each file has its own card, with the steps to find it and a place to drop it. Your files stay there if you go back to change something.'],
+    ['Choose what you use', 'The screen where you pick what goes in your menu has a new look too. So does Finish your switch.']
+  ]],
+  ['3.47.0', [
+    ['Choose the name your emails come from', 'Use your own name instead of your business name in people\'s inboxes. Setup, Settings, Email, then Who your emails come from.']
+  ]],
+  ['3.46.0', [
+    ['Your signature on email list emails', 'Campaigns and sequences can end with your signature, photo and links included. New ones do by themselves. For a sequence you already have, open it and tick End each email with my signature.']
+  ]],
   ['3.45.0', [
     ['See their answers in the email', 'When someone sends a form, the email you get shows everything they answered. If they started a form and finish it later, you get a second email with the rest.'],
     ['Quiet forms', 'Choose which forms tell you about a new person. Open a form, then Where the leads go, and untick Tell me when someone sends this form.'],
