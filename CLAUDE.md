@@ -839,7 +839,8 @@ times only. Disconnecting a calendar deletes its names.
 
 For a studio without ManyChat; the two are never on together. Composio has no event for a new message, so the inbox page asks: at once when it
 opens, every 12 seconds while it is open, slower when nobody is there, and never when it is closed. The owner chose this so the free Composio
-allowance lasts. Do not add a background check, and do not show an unread number for these messages outside the inbox: it would be out of date.
+allowance lasts. The one exception is `dmWatch` (3.38.1, the owner's yes): every ten minutes, only for a studio with Instagram AI on, `igAi.bg` ticked and
+an AI key saved. Add no other background check, and do not show an unread number for these messages outside the inbox: it would be out of date.
 Messages are kept in `S.texts` like ManyChat's, with Instagram's own id in `mid`, so nothing is added twice.
 
 ## Instagram messages (ManyChat)
@@ -1569,6 +1570,43 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - **A document goes out with the link of whoever is in the To box** (`guestByMail`). `docWho` picks who it starts with; `p.docsTo` remembers the last choice. Such an email is marked `py`, so it never shows on the page.
 - They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
 - Automatic emails (reminders, receipts) still go to the client only.
+
+## 3.39.0: the test group, going back, and error notes
+
+**Releasing.** Merging to `main` no longer reaches everyone. Copies follow the `steady` branch; a copy with `early-updates.txt` (the test group) follows `main`.
+
+- `.github/workflows/steady.yml` runs `scripts/steady.mjs` once a day and moves `steady` to the last version of a day that is three days old. It only runs in the
+  public project. To send a fix to everyone now: GitHub, Actions, "Steady version", Run workflow, type the number.
+- Found something bad in a version that has not reached everyone? Add its number to `scripts/steady-skip.txt`, then publish the fix.
+- Every copy's nightly job runs `scripts/apply-update.sh` from `main`, so that file takes effect everywhere the same night. Test it with real git before changing it.
+  If `steady` cannot be read it changes nothing. `checkUpdate` reads the number from the same branch the copy follows.
+- A copy made with the install button starts on `main`, the newest version, and then follows `steady`.
+
+**Going back** is Cloudflare's Rollback. `/previous` is a plain page with the steps and uses none of the app's files; keep it that way. Because of it, a new version
+must leave data an older one can still open: add tables and fields, never rename or remove them.
+
+**Error notes.** `public/js/errs.js` (first script on every page), `probAdd` in `src/worker.js`, at most 20 in `meta.problems`, listed on Status. A note has the kind of
+error, the place in the code, the page and the version. Anything in quotes, emails, addresses and long numbers are taken out, in the browser and again on the server.
+Nothing is sent without somebody pressing Send. Client pages load it with `data-quiet` and never ask. `REPORT_HOOK` = "off" stops sending.
+
+## 3.38.0: AI answers on Instagram
+
+`settings.igAi` (`igAiCfg` in `engine.js`), `dmAiNext` and `dmAiDone` in `src/ctx-extra.js`, `dmAnswer` in `src/worker.js`, the window `igai.open` in
+`public/js/extra.js`. Assistant tools: `list_instagram_chats`, `read_instagram_chat`, `reply_instagram`. Keep these rules:
+
+- It only answers. Nothing automatic may ever start an Instagram chat, and no tool may take a username. The owner asked for the ban warning
+  (`igaiWarn`) to be shown in the window, on Integrations and in `MCP_HELP`; do not remove it.
+- An automatic answer needs a message from that person in the last 24 hours (`igOpen`), checked when it is written and again in `dmsOut`. It never uses
+  Instagram's human agent tag, which is for people only.
+- An assistant can send without an OK only when `igAi.app` is on, and `crm_settings_write` refuses `igAi`, so it cannot switch that on itself.
+- Limits: 20 answers a day to one person, 40 an hour in all, two per message for a connected app, no same words to more than three people.
+- A client's payments and private page are never in `igFacts`.
+- Through Composio it answers while the inbox is open, and every ten minutes with it closed when `igAi.bg` is ticked (`dmWatch`). Off unless chosen.
+- `AI_HOSTS` is the fixed list of AI companies. Never add a box for an address of the studio's own.
+
+## 3.37.2
+
+- Event editor: section `after` ("After they schedule") holds the redirect (`type.redirect`, chosen with `afterGo`) and lists what follows a booking. `ET.redirOn` only lives while editing. `webFull` adds a missing https://.
 
 ## 3.37.1
 
