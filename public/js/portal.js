@@ -53,7 +53,7 @@ function portalRows() {
   const all = S.projects.filter(p => p.status === 'active').map(x => ({ x, todo: clientTodos(x).length, name: coupleName(contactOf(x)) })).filter(r => !f || (r.x.name + ' ' + r.name).toLowerCase().includes(f))
     .sort((a, b) => (b.todo ? 1 : 0) - (a.todo ? 1 : 0) || (b.x.bookedAt ? 1 : 0) - (a.x.bookedAt ? 1 : 0) || (a.x.eventDate || '9').localeCompare(b.x.eventDate || '9') || a.name.localeCompare(b.name));
   const CAP = 40, rows = f || V.f.portalAll ? all.slice(0, 400) : all.slice(0, CAP);
-  return rows.length ? `<div class="list">${rows.map(({ x, todo, name }) => `<div class="item"><div class="grow"><b>${esc(name)}</b><div class="small muted">${x.eventDate ? esc(fmtD(x.eventDate)) + ' · ' : coach ? '' : 'No date yet · '}${todo ? todo + (todo === 1 ? ' thing' : ' things') + ' waiting on them' : 'Nothing waiting on them'}</div></div><button class="btn sm" data-act="portal.open" data-id="${x.id}">Open portal</button>${link(x) ? `<button class="btn sm" data-act="portal.copy" data-id="${x.id}">Copy link</button><button class="btn sm" data-act="portal.share" data-id="${x.id}">${x.portalPw ? 'Send, password on' : 'Send'}</button>` : ''}<button class="btn sm ghost" data-act="go" data-to="project-${x.id}">${coach ? 'Open' : 'Project'}</button></div>`).join('')}</div>${rows.length < all.length ? `<button class="btn ghost block" style="margin-top:10px" data-act="portal.all" id="portal-all-btn">${f ? 'Showing the first 400. Type more of the name to narrow it down.' : 'Show all ' + all.length}</button>` : ''}` : empty('No client found', 'Try another name.');
+  return rows.length ? `<div class="list">${rows.map(({ x, todo, name }) => `<div class="item"><div class="grow"><b>${esc(name)}</b><div class="small muted">${x.eventDate ? esc(evShort(x)) + ' · ' : coach ? '' : 'No date yet · '}${todo ? todo + (todo === 1 ? ' thing' : ' things') + ' waiting on them' : 'Nothing waiting on them'}</div></div><button class="btn sm" data-act="portal.open" data-id="${x.id}">Open portal</button>${link(x) ? `<button class="btn sm" data-act="portal.copy" data-id="${x.id}">Copy link</button><button class="btn sm" data-act="portal.share" data-id="${x.id}">${x.portalPw ? 'Send, password on' : 'Send'}</button>` : ''}<button class="btn sm ghost" data-act="go" data-to="project-${x.id}">${coach ? 'Open' : 'Project'}</button></div>`).join('')}</div>${rows.length < all.length ? `<button class="btn ghost block" style="margin-top:10px" data-act="portal.all" id="portal-all-btn">${f ? 'Showing the first 400. Type more of the name to narrow it down.' : 'Show all ' + all.length}</button>` : ''}` : empty('No client found', 'Try another name.');
 }
 ACT['portal.all'] = () => { V.f.portalAll = true; render(); };
 // Typing in the box redraws only the list, so the box keeps its focus.
@@ -186,10 +186,10 @@ function coverRead(img) {
 }
 if (typeof document !== 'undefined') { document.addEventListener('load', e => { const i = e.target; if (i && i.matches && i.matches('img.ph-img[data-cover]')) coverRead(i); }, true); let ct = null; window.addEventListener('resize', () => { clearTimeout(ct); ct = setTimeout(() => document.querySelectorAll('img.ph-img[data-cover]').forEach(coverRead), 150); }); }
 function portalCover(p, c, pv) {
-  const st = S.settings.studio, ct = contactOf(p), td = today(), days = p.eventDate ? dayDiff(p.eventDate, td) : null, f = v => esc(fill(v, p)).replace(/\n/g, '<br>');
+  const st = S.settings.studio, ct = contactOf(p), td = today(), days = p.eventDate ? (evOn(p, td) ? 0 : dayDiff(p.eventDate, td)) : null, f = v => esc(fill(v, p)).replace(/\n/g, '<br>');
   const kind = ['photo', 'split', 'plain'].includes(c.cover) ? c.cover : 'band', img = kind === 'photo' || kind === 'split' ? portalPhoto(c.src) : '';
   const tone = img && kind === 'photo' ? coverTone(img, c) : null;
-  return `<div class="portal-hero ph-${kind}${img ? ' has-img' : ''}${tone ? ' cov-' + tone.k : ''}"${tone ? ` style="${tone.css}"` : ''}>${img ? `<img class="ph-img"${kind === 'photo' ? ` data-cover='${esc(JSON.stringify(coverInks(c)))}'` : ''} src="${esc(img)}" alt="">` : ''}<div class="ph-in"><div class="small ph-kick">${c.kicker ? f(c.kicker) : esc(st.name)}</div><h1>${pv ? esc(p.name) : c.title ? f(c.title) : esc(coupleName(ct))}</h1><p>${S.settings.viewer ? 'For ' + esc(S.settings.viewer.name) + (p.eventDate || p.venue ? ' · ' : '') : ''}${pv ? (S.invoices.length && !S.settings.guest ? 'Payments from ' : 'For ') + esc(pv) + ' · ' : ''}${p.eventDate ? esc(fmtLong(p.eventDate)) : ''}${p.venue ? (p.eventDate ? ' · ' : '') + esc(p.venue) : ''}${days != null ? ` · ${days > 0 ? days + ' days to go' : days === 0 ? 'Today!' : 'Married ' + (-days) + ' days'}` : ''}</p>${c.note && !pv ? `<p class="ph-note">${f(c.note)}</p>` : ''}</div></div>`;
+  return `<div class="portal-hero ph-${kind}${img ? ' has-img' : ''}${tone ? ' cov-' + tone.k : ''}"${tone ? ` style="${tone.css}"` : ''}>${img ? `<img class="ph-img"${kind === 'photo' ? ` data-cover='${esc(JSON.stringify(coverInks(c)))}'` : ''} src="${esc(img)}" alt="">` : ''}<div class="ph-in"><div class="small ph-kick">${c.kicker ? f(c.kicker) : esc(st.name)}</div><h1>${pv ? esc(p.name) : c.title ? f(c.title) : esc(coupleName(ct))}</h1><p>${S.settings.viewer ? 'For ' + esc(S.settings.viewer.name) + (p.eventDate || p.venue ? ' · ' : '') : ''}${pv ? (S.invoices.length && !S.settings.guest ? 'Payments from ' : 'For ') + esc(pv) + ' · ' : ''}${p.eventDate ? esc(evLong(p)) : ''}${p.venue ? (p.eventDate ? ' · ' : '') + esc(p.venue) : ''}${days != null ? ` · ${days > 0 ? days + ' days to go' : days === 0 ? 'Today!' : 'Married ' + (-days) + ' days'}` : ''}</p>${c.note && !pv ? `<p class="ph-note">${f(c.note)}</p>` : ''}</div></div>`;
 }
 // Every section of a client's page, each drawn on its own. The simple page puts them in cards; a design puts them where the studio placed them.
 function portalSecs(p) {
@@ -345,7 +345,7 @@ function proposalSteps(pr, p) {
     const free = c && c.status === 'sent' && !(signersOf(c) || []).some(s => s.sig) && !c.clientSig && !(inv && inv.schedule.some(x => x.paidAt)), k = pkg(PD.pk);
     body = (free && k ? `<p class="small pp-back">You chose <b>${esc(k.name)}</b>. <button type="button" class="linkbtn" data-act="pp.step" data-s="0" id="pp-change">${other ? 'Change your option' : `Change ${czWord('package')}`}</button></p>` : '') + (c ? (bundleList(c).length > 1 ? bundleView(c, p, true) : signBlock(c, p, true)) : empty('Agreement missing', ''));
   } else {
-    body = inv ? payBlock(inv, p, true) + (paid ? `<div class="note" style="margin-top:14px;border-color:var(--good);color:var(--good)">${p.eventDate && !other ? `<b>You are booked!</b> ${esc(fmtLong(p.eventDate))} is officially yours.` : '<b>You are in.</b> Thank you. Your payment is recorded.'}</div>` : '') : empty('Invoice missing', '');
+    body = inv ? payBlock(inv, p, true) + (paid ? `<div class="note" style="margin-top:14px;border-color:var(--good);color:var(--good)">${p.eventDate && !other ? `<b>You are booked!</b> ${esc(evLong(p))} ${lastDay(p) > p.eventDate ? 'are' : 'is'} officially yours.` : '<b>You are in.</b> Thank you. Your payment is recorded.'}</div>` : '') : empty('Invoice missing', '');
   }
   // A designed proposal brings its own background, colors, fonts and width; the later steps (extras, agreement, payment) sit on a card in the same design.
   const look = ddHas(pr) ? ddStyleOf(pr) : pr.page && pr.page.style; if (look && ddHas(pr)) ppFonts(look);
@@ -644,6 +644,28 @@ ACT['help.tour'] = () => { V.tutQ = ''; V.tutG = ''; welcomeTour(false); };
 ACT['help.find'] = d => { $('#search-pop')?.classList.add('hide'); V.tutQ = ''; V.tutG = ''; welcomeTour(false, d.id, d.part); };
 /* What changed: after an update, one small note with a button. Newest first; a few plain lines each. */
 const WHATS_NEW = [
+  ['3.55.0', [
+    ['See who opens and clicks', 'Every campaign and sequence now shows how many people opened it, clicked, unsubscribed, or never got it. Open Messages, Email list, Reports. Press a number to see who, then email or tag them. Counting starts with the emails you send from today.'],
+    ['Test two subject lines', 'Write two, and part of your list gets each one. Everyone else gets the one that does better.'],
+    ['Segments', 'Group people by what they do, like opened in the last 90 days but not a client yet. A segment keeps itself up to date, and you can email it.'],
+    ['Send again to people who did not open', 'One button in a campaign report. Change the subject and try again.'],
+    ['Better emails, faster', 'Start from a ready-made email or a past one, save your own templates, set the grey preview line, and see it on a computer and a phone before you send.'],
+    ['Tag people who click', 'A click can add a tag, and a tag can start a sequence.'],
+    ['Let people choose', 'People can leave one topic and stay on your list, and tell you why when they go. You can also ask new sign-ups to confirm by email.']
+  ]],
+  ['3.54.0', [
+    ['Your email list, in numbers', 'See your subscribers, how many are new, who unsubscribed, and how many people have each tag. Press a number or a tag to see who. Open Messages, Email list, People.'],
+    ['Sort, filter and pick many people', 'Sort by name, date or last emailed, and filter by tag, source or when they joined. Then email, tag, unsubscribe or download everyone you picked, with Undo.'],
+    ['Press a person to see everything', 'Their details and tags, every email from your list they were sent, and where they are in a sequence.'],
+    ['Manage your tags', 'Rename, join or delete tags in one place. Your forms, sequences and workflows follow along.'],
+    ['Bring in a list, leave a tag out', 'Add people from a Mailchimp or Flodesk file. A campaign can also leave out everyone with a tag.']
+  ]],
+  ['3.53.0', [
+    ['Events that run over several days', 'A rehearsal dinner and a wedding, or a whole weekend. Add a last day beside the event date, and every day in between counts as taken on your calendar, your booking page and in date warnings.'],
+    ['How long from call to booking', 'Reports shows the days between the call and the signed contract. Type the day under Call taken on, on any lead, or let your calls fill it in.'],
+    ['Sell a locked film on your own link', 'In a gallery, choose Locked, paid on my own link, and paste your payment link. Once they have paid, unlock the film with one press.'],
+    ['Money in shows which year', 'The choices say the year now, like Next year (2028), and a year you picked stays put after New Year\'s.']
+  ]],
   ['3.52.0', [
     ['Charge for shipping', 'Set one price for your own country and one for everywhere else, under Store, Shipping. Clients see it in their cart before they pay.'],
     ['Free print orders ask for an address', 'When a coupon or gift card covers the whole order, the client now types where to send it.']
